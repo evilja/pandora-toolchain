@@ -46,6 +46,10 @@ args = 0
 text = "This source is already in use. Waiting for the existing download to finish."
 args = 1
 
+[FORWARD_PARENT_CANCELLED]
+text = "The job this one was sharing an encode with (`#{}`) was cancelled. This one carries on by itself."
+args = 1
+
 [ENCODE_PROG]
 text = "Pass `1/{}`\nFrames `{} / {}` • `{} FPS` • `{} kbit/s`"
 args = 5

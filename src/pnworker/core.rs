@@ -685,7 +685,7 @@ async fn keep_placement(job: &Job) -> KeepPlacement {
 
 // The worker label a job held for a node wears. It is deliberately not `lnk-…`: nothing is running
 // it, and `/workers` reading it as a leased job would show a machine that has never seen it.
-const LINK_WAITING_WORKER: &str = "lnk-wait";
+pub(crate) const LINK_WAITING_WORKER: &str = "lnk-wait";
 
 // Holds a job for a node instead of running it here. Only ever reached on an orchestrator.
 //
@@ -903,7 +903,7 @@ async fn queue_probe_job(
 // whose link is not necessarily still a torrent, cannot.
 // The `.torrent` this job would download from, if it is a file on this machine rather than a link.
 // A job that has one can be leased even with an empty source link, because the bytes travel with it.
-async fn read_job_torrent_file(job: &Job) -> Option<Vec<u8>> {
+pub(crate) async fn read_job_torrent_file(job: &Job) -> Option<Vec<u8>> {
     // A link or a magnet is something the node can resolve for itself, and the metainfo can be
     // hundreds of kilobytes of lease payload. Only a source with no route at all needs the bytes.
     if !job.torrent.get().trim().is_empty() {

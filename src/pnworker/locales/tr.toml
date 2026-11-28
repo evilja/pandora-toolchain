@@ -46,6 +46,10 @@ args = 0
 text = "Bu kaynak zaten kullanılıyor. Mevcut indirmenin bitmesi bekleniyor."
 args = 1
 
+[FORWARD_PARENT_CANCELLED]
+text = "Bu işin kodlamayı paylaştığı iş (`#{}`) iptal edildi. Bu iş kendi başına devam ediyor."
+args = 1
+
 [ENCODE_PROG]
 text = "Geçiş `1/{}`\nKare `{} / {}` • `{} FPS` • `{} kbit/s`"
 args = 5

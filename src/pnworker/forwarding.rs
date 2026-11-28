@@ -7,7 +7,8 @@ use crate::pnworker::core::{Concat, Job, JobType, Preset, Stage};
 use crate::pnworker::drive_cleanup::persist_job_drive_upload;
 use crate::pnworker::lifecycle::{cleanup_job, render};
 use crate::pnworker::messages::{
-    CTORRENT_DONE, MessagePayload, TORRENT_DONE, TORRENT_PROG, TORRENT_PROG_SELECT,
+    CTORRENT_DONE, FORWARD_PARENT_CANCELLED, MessagePayload, TORRENT_DONE, TORRENT_DUPLICATE_WAIT,
+    TORRENT_PROG, TORRENT_PROG_SELECT,
 };
 use crate::pnworker::progress::persist_side_effects;
 
@@ -69,6 +70,13 @@ pub(crate) async fn sync_forwarded_jobs(
     payload: &MessagePayload,
     parent_worker: &str,
 ) {
+    // A cancel is one requester changing their mind, and a forwarded job belongs to somebody else
+    // who asked for the same output. Mirroring it would let whoever submitted first end everyone
+    // deduplicated onto them, which is exactly what `HalfJob::may_cancel` exists to prevent.
+    if stage == Some(Stage::Cancelled) {
+        release_forwarded_jobs(db, queue, parent_id).await;
+        return;
+    }
     let ids: Vec<u64> = queue
         .iter()
         .filter(|job| job.forward_parent == Some(parent_id))
@@ -111,6 +119,88 @@ pub(crate) async fn sync_forwarded_jobs(
                 queue.remove(pos);
             }
         }
+    }
+}
+
+// The parent these jobs were sharing was cancelled. The oldest of them takes over as an ordinary
+// job — from its own downloaded input when it has one, from the start otherwise — and the rest are
+// forwarded onto it, so the work is still done once and nobody else's request ends with it.
+pub(crate) async fn release_forwarded_jobs(db: &JobDb, queue: &mut Vec<Job>, parent_id: u64) {
+    let ids: Vec<u64> = queue
+        .iter()
+        .filter(|job| job.forward_parent == Some(parent_id))
+        .map(|job| job.job_id)
+        .collect();
+    let Some((&owner_id, rest)) = ids.split_first() else {
+        return;
+    };
+    let Some(pos) = queue.iter().position(|job| job.job_id == owner_id) else {
+        return;
+    };
+    let has_input = queue[pos]
+        .directory
+        .join("contents")
+        .join("torrent")
+        .join("input.mkv")
+        .try_exists()
+        .unwrap_or(false);
+    let has_source_file = crate::pnworker::core::read_job_torrent_file(&queue[pos]).await.is_some();
+    {
+        let job = &mut queue[pos];
+        job.forward_parent = None;
+        job.duplicate_source = None;
+        job.encode_dispatched = false;
+        job.encode_dispatch_order = None;
+        job.encode_dispatched_at = None;
+        job.opportunistic_encode = false;
+        release_route(job, has_input, has_source_file);
+        db.update_stage(job.job_id, job.ready).await.ok();
+        db.update_worker(job.job_id, &job.worker).await.ok();
+        let v = serde_json::json!({
+            "type": "forward_released",
+            "parent_job_id": parent_id.to_string(),
+        });
+        db.update_progress(job.job_id, &v.to_string()).await.ok();
+        render(
+            job,
+            MessagePayload::Progress(FORWARD_PARENT_CANCELLED, vec![parent_id.to_string()]),
+        )
+        .await;
+        println!(
+            "[Pandora] job {owner_id} released from cancelled job {parent_id} (stage {:?})",
+            job.ready
+        );
+    }
+    let (owner_stage, owner_worker) = (queue[pos].ready, forwarded_worker_for(&queue[pos].worker));
+    for id in rest {
+        let Some(pos) = queue.iter().position(|job| job.job_id == *id) else {
+            continue;
+        };
+        mark_forwarded(&mut queue[pos], owner_id, owner_stage, &owner_worker);
+        persist_forwarded_wait(db, &queue[pos]).await;
+        render(
+            &mut queue[pos],
+            MessagePayload::Progress(TORRENT_DUPLICATE_WAIT, vec![owner_id.to_string()]),
+        )
+        .await;
+    }
+}
+
+// Where a released job goes next. On an orchestrator nothing runs here, so it joins the pool
+// waiting for a node exactly as a job a node gave back does; anywhere else it resumes from its own
+// input when it already downloaded one, and queues for a download otherwise, which the queued
+// download pass dispatches (or points at a duplicate already in flight).
+fn release_route(job: &mut Job, has_input: bool, has_source_file: bool) {
+    if crate::pnworker::link::coordinator::must_offload(job, has_source_file) {
+        job.ready = Stage::Queued;
+        job.link_waiting = true;
+        job.worker = crate::pnworker::core::LINK_WAITING_WORKER.to_string();
+    } else if has_input {
+        job.ready = Stage::Downloaded;
+        job.worker = "que-main".to_string();
+    } else {
+        job.ready = Stage::Queued;
+        job.worker = "dwl-pending".to_string();
     }
 }
 
@@ -296,6 +386,20 @@ mod tests {
             pick_keep: None,
             pick_answer: None,
         }
+    }
+
+    // A job released from a cancelled parent resumes from its own input when it downloaded one
+    // before being forwarded, and queues for a download when it never had to.
+    #[test]
+    fn a_released_job_resumes_from_its_own_input_or_queues_for_one() {
+        let mut job = encode_job(None);
+        job.forward_parent = None;
+        release_route(&mut job, true, false);
+        assert_eq!(job.ready, Stage::Downloaded);
+        assert!(!job.link_waiting);
+        release_route(&mut job, false, false);
+        assert_eq!(job.ready, Stage::Queued);
+        assert_eq!(job.worker, "dwl-pending");
     }
 
     #[test]

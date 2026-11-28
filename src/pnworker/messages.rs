@@ -110,6 +110,8 @@ pub const TORRENT_PROG_SELECT: &str = "TORRENT_PROG_SELECT";
 pub const TORRENT_DONE: &str = "TORRENT_DONE";
 pub const TORRENT_FAIL: &str = "TORRENT_FAIL";
 pub const TORRENT_DUPLICATE_WAIT: &str = "TORRENT_DUPLICATE_WAIT";
+// A shared (forwarded) job whose parent was cancelled: it is released to run on its own.
+pub const FORWARD_PARENT_CANCELLED: &str = "FORWARD_PARENT_CANCELLED";
 // Internal, like WORKER_ASSIGN: core.rs turns one finished batch file into a child encode job and
 // never renders this payload, so it carries no locale entry.
 pub const TORRENT_FILE_DONE: &str = "TORRENT_FILE_DONE";

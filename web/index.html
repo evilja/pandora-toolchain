@@ -176,6 +176,10 @@
       return "Shared with " + (p.parent_job_id ? "job #" + esc(p.parent_job_id) : "another job") +
         " — same source, preset and subtitle, so this reuses that encode.";
     }
+    if (p.type === "forward_released") {
+      return "The job this one shared an encode with" + (p.parent_job_id ? " (#" + esc(p.parent_job_id) + ")" : "") +
+        " was cancelled — this one carries on by itself.";
+    }
     if (p.type === "upload" || p.type === "upload_all") return PN.pct(p.percent) + "%";
     return "";
   }
