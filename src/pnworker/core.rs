@@ -1648,8 +1648,23 @@ async fn handle_half_job(
                             continue;
                         }
                         File::create(directory.join("CANCEL")).await.ok();
+                        // The marker only stops an episode some worker is running. One still
+                        // waiting for its turn at the encoder (every episode after the first, as a
+                        // rule) has no worker to read it, and the dispatcher skips a marked job, so
+                        // without ending it here it would sit in the queue until the next restart.
+                        if let Some(child_pos) = queue.iter().position(|job| job.job_id == child_id)
+                        {
+                            if cancel_disposition(&queue[child_pos]) == CancelDisposition::Immediate {
+                                finalize_cancelled_job(db, queue, child_pos).await;
+                            }
+                        }
                     }
                 }
+                // Ending episodes above removed them from the queue, so the parent's index is
+                // looked up again rather than trusted.
+                let Some(pos) = queue.iter().position(|job| job.job_id == halfjob.job_id) else {
+                    return;
+                };
                 // A leased job is cancelled where it is running. The request rides the node's
                 // next renew; the node then takes its own local cancel path and reports back, so
                 // the job ends through exactly the same events as any other remote transition.
@@ -3421,6 +3436,12 @@ async fn spawn_batch_child(
     if entry.job_id.is_some() {
         return;
     }
+    // The batch was cancelled and its download is on the way down. pnp2p reads the marker every
+    // 250 ms, and completions already in its pipe still arrive after that, so an episode built from
+    // one of them would carry no marker of its own and be encoded and uploaded in full.
+    if job_cancelled(&parent.directory) {
+        return;
+    }
     // A local child encodes the file the parent just downloaded, which is the one thing a
     // coordinator that runs no encodes cannot do. `do_batch_lease_things` claims every entry on an
     // orchestrator whether or not a node is free, so this only ever runs for an episode that is
@@ -3909,6 +3930,7 @@ async fn do_job_progression_things(
         .iter()
         .any(|job| nearly_finished_encode(job, now));
     let mut dead: Vec<u64> = vec![];
+    let mut cancelled: Vec<u64> = vec![];
     let mut forwarded_state_updates: Vec<(u64, Stage, String)> = vec![];
     let mut active_encode_sources: HashMap<String, PathBuf> = HashMap::new();
     let mut active_encode_parents: HashMap<String, (u64, Stage, String)> = HashMap::new();
@@ -4149,7 +4171,11 @@ async fn do_job_progression_things(
                 if job.encode_dispatched {
                     continue;
                 }
+                // Marked but never handed to an encoder, so no worker will ever report it. It is
+                // ended after this pass rather than skipped, which would leave it in the queue —
+                // holding its input on disk and showing as active — until the next restart.
                 if job_cancelled(&job.directory) {
+                    cancelled.push(job.job_id);
                     continue;
                 }
                 if let Some((parent_id, parent_stage, forwarded_worker)) = encode_forward_keys(job)
@@ -4379,6 +4405,11 @@ async fn do_job_progression_things(
         sync_forwarded_state(db, queue, parent_id, Some(stage), Some(&worker)).await;
     }
     queue.retain(|j| !dead.contains(&j.job_id));
+    for job_id in cancelled {
+        if let Some(pos) = queue.iter().position(|job| job.job_id == job_id) {
+            finalize_cancelled_job(db, queue, pos).await;
+        }
+    }
 }
 
 fn mark_encode_dispatched(job: &mut Job, next_encode_dispatch_order: &mut u64, epoch: u32) {
@@ -5452,6 +5483,18 @@ mod tests {
             cancel_disposition(&pending_download(Stage::Downloading)),
             CancelDisposition::CancelFile
         );
+    }
+
+    // A batch episode waiting for its turn at the encoder has no worker to read a marker, so the
+    // batch cancel has to end it outright; one that has been handed to an encoder is stopped there.
+    #[test]
+    fn a_waiting_batch_episode_is_ended_and_a_dispatched_one_is_marked() {
+        let mut episode = pending_download(Stage::Downloaded);
+        episode.worker = "que-main".to_string();
+        episode.batch_parent = Some(7);
+        assert_eq!(cancel_disposition(&episode), CancelDisposition::Immediate);
+        episode.encode_dispatched = true;
+        assert_eq!(cancel_disposition(&episode), CancelDisposition::CancelFile);
     }
 
     // An encode holding a pack's file list open, as `do_pick_things` leaves it.
