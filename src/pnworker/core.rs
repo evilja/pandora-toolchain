@@ -1609,10 +1609,21 @@ async fn handle_half_job(
 ) {
     match halfjob.job_type {
         JobType::Cancel => {
-            if let Some(pos) = queue
+            // Reactions name a message, and the queue is keyed by the message that answered the
+            // command. A batch episode that got a message of its own (no batch page configured) has
+            // an internal id instead, so without the second lookup ❌ on it did nothing and 🔪
+            // deleted the message while the encode carried on behind it.
+            let target = queue
                 .iter()
-                .position(|i| halfjob.job_id == i.job_id && halfjob.may_cancel(i.author))
-            {
+                .position(|i| halfjob.job_id == i.job_id)
+                .or_else(|| {
+                    queue.iter().position(|i| {
+                        i.batch_parent.is_some() && i.frontend.message_id() == Some(halfjob.job_id)
+                    })
+                })
+                .filter(|&pos| halfjob.may_cancel(queue[pos].author));
+            if let Some(pos) = target {
+                let target_id = queue[pos].job_id;
                 // Cancelling the batch has to reach the episodes it already handed to the encoder;
                 // they are ordinary jobs by then and nothing else would stop them.
                 if queue[pos].batch.is_some() {
@@ -1667,14 +1678,14 @@ async fn handle_half_job(
                 }
                 // Ending episodes above removed them from the queue, so the parent's index is
                 // looked up again rather than trusted.
-                let Some(pos) = queue.iter().position(|job| job.job_id == halfjob.job_id) else {
+                let Some(pos) = queue.iter().position(|job| job.job_id == target_id) else {
                     return;
                 };
                 // A leased job is cancelled where it is running. The request rides the node's
                 // next renew; the node then takes its own local cancel path and reports back, so
                 // the job ends through exactly the same events as any other remote transition.
                 if let Some(node) = queue[pos].link_node.clone() {
-                    if request_link_cancel(queue, halfjob.job_id, &node) {
+                    if request_link_cancel(queue, target_id, &node) {
                         return;
                     }
                     // The lease is already gone; fall through and end it here.
@@ -2169,6 +2180,11 @@ async fn finalize_cancelled_job(db: &JobDb, queue: &mut Vec<Job>, pos: usize) {
     let Some(pos) = queue.iter().position(|job| job.job_id == job_id) else {
         return;
     };
+    // A worker-reported cancel counts against its batch through `do_worker_message_things`; one
+    // ended here has to be counted too, or a batch with one episode cancelled never completes.
+    if let Some(parent_id) = queue[pos].batch_parent {
+        update_batch_parent(db, queue, parent_id, job_id, Stage::Cancelled).await;
+    }
     let directory = queue[pos].directory.clone();
     let frontend = queue[pos].frontend.clone();
     db.archive_job(job_id).await.ok();
@@ -3728,6 +3744,10 @@ async fn do_batch_parent_things(db: &JobDb, queue: &mut Vec<Job>) {
             job.batch
                 .as_ref()
                 .is_some_and(|batch| batch.complete() && !batch.entries.is_empty())
+                // A cancelled parent whose download is still stopping can see its last episodes
+                // counted (they were cancelled with it); it ends as cancelled when the downloader
+                // reports, not as a finished batch.
+                && !job_cancelled(&job.directory)
                 // `Queued` is a parent whose download was never dispatched: an orchestrator's,
                 // which leases every episode instead of fetching them. A parent that merely has
                 // not started downloading yet cannot reach here, because nothing has finished for

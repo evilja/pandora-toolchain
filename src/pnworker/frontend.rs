@@ -24,6 +24,15 @@ impl Frontend {
         Frontend::Discord { ctx: Arc::new(ctx), msg }
     }
 
+    // The Discord message this frontend edits. For a top-level job it is the job id; a batch
+    // episode with a message of its own is the case where the two differ.
+    pub fn message_id(&self) -> Option<u64> {
+        match self {
+            Frontend::Discord { msg, .. } => Some(msg.id.get()),
+            Frontend::Web | Frontend::None => None,
+        }
+    }
+
     pub async fn update(&mut self, job: &Job, payload: &MessagePayload) {
         match self {
             Frontend::Discord { ctx, msg } => {
