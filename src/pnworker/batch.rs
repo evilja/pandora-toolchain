@@ -215,6 +215,8 @@ fn base_batch_child(parent: &Job, entry: &BatchEntry) -> Job {
     child.encode_warnings = Vec::new();
     child.encode_dispatched = false;
     child.encode_dispatch_order = None;
+    child.cancel_requested_at = None;
+    child.cancel_escalated = false;
     child.encode_frame = None;
     child.encode_total = None;
     child.encode_fps = None;

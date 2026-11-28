@@ -997,6 +997,8 @@ mod tests {
             link_avoid_nodes: Vec::new(),
             link_avoid_since: None,
             link_cancelled: false,
+            cancel_requested_at: None,
+            cancel_escalated: false,
             link_return_output: false,
             link_drive_only: None,
             pick_then: None,

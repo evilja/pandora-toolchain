@@ -2582,6 +2582,7 @@ dependencies = [
  "getrandom 0.2.17",
  "git2",
  "kagami-trace",
+ "libc",
  "md5",
  "pnx264",
  "regex",

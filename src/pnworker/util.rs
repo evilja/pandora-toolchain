@@ -4,8 +4,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
+use tokio::sync::Notify;
 
 pub const OUTPUT_RESOLUTION_FILE: &str = "output_resolution.pandora";
 
@@ -182,6 +185,143 @@ where
     run_tool_inner(tool_path, params, paths, job_id, proto, on_line, true).await
 }
 
+// Cancellation is cooperative: a tool reads its `CANCELFILE` and answers opcode 3. These are the
+// coordinator's way past a tool that does not — wedged in a read, or an ffmpeg that prints nothing
+// for minutes — once a cancel has gone unanswered for its grace period.
+//
+// Each running tool registers a wake-up under its job id; `force_stop_job_tools` fires every one
+// for that job and also marks the job, so a worker that was between tools when it fired does not
+// start the next one.
+struct RunningTools {
+    next: u64,
+    tools: HashMap<u64, Vec<(u64, Arc<Notify>)>>,
+    stopped: HashMap<u64, Instant>,
+}
+
+// How long a forced stop keeps refusing new tools for its job. Far longer than any worker spends
+// between two tools, and short enough that the map cannot grow without bound.
+const FORCED_STOP_MEMORY: Duration = Duration::from_secs(3600);
+
+fn running_tools() -> &'static Mutex<RunningTools> {
+    static TOOLS: OnceLock<Mutex<RunningTools>> = OnceLock::new();
+    TOOLS.get_or_init(|| {
+        Mutex::new(RunningTools { next: 0, tools: HashMap::new(), stopped: HashMap::new() })
+    })
+}
+
+// Returns how many running tools were told to stop. Zero is not a failure: the job's current step
+// may be in-process (an upload) or between tools, and the mark still stops the next tool.
+pub fn force_stop_job_tools(job_id: u64) -> usize {
+    let mut tools = running_tools().lock().unwrap_or_else(|e| e.into_inner());
+    tools.stopped.retain(|_, at| at.elapsed() < FORCED_STOP_MEMORY);
+    tools.stopped.insert(job_id, Instant::now());
+    let waiting = tools.tools.get(&job_id).cloned().unwrap_or_default();
+    for (_, notify) in &waiting {
+        notify.notify_one();
+    }
+    waiting.len()
+}
+
+fn job_force_stopped(job_id: u64) -> bool {
+    let tools = running_tools().lock().unwrap_or_else(|e| e.into_inner());
+    tools.stopped.get(&job_id).is_some_and(|at| at.elapsed() < FORCED_STOP_MEMORY)
+}
+
+struct ToolRegistration {
+    job_id: u64,
+    serial: u64,
+}
+
+impl ToolRegistration {
+    fn new(job_id: u64) -> (Self, Arc<Notify>) {
+        let notify = Arc::new(Notify::new());
+        let mut tools = running_tools().lock().unwrap_or_else(|e| e.into_inner());
+        tools.next += 1;
+        let serial = tools.next;
+        tools.tools.entry(job_id).or_default().push((serial, notify.clone()));
+        (Self { job_id, serial }, notify)
+    }
+}
+
+impl Drop for ToolRegistration {
+    fn drop(&mut self) {
+        let mut tools = running_tools().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(list) = tools.tools.get_mut(&self.job_id) {
+            list.retain(|(serial, _)| *serial != self.serial);
+            if list.is_empty() {
+                tools.tools.remove(&self.job_id);
+            }
+        }
+    }
+}
+
+// Every process under `root`, deepest last. Read before anything is killed: once the tool dies its
+// children are re-parented and nothing links them to the job any more. Linux reads `/proc` (the
+// runtime image has no `ps`); elsewhere `ps` is always there.
+fn descendant_pids(root: u32) -> Vec<u32> {
+    let mut parents: Vec<(u32, u32)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok())
+            else {
+                continue;
+            };
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+                continue;
+            };
+            // `pid (comm) state ppid ...`; comm may itself hold spaces or parentheses.
+            let ppid = stat
+                .rfind(')')
+                .and_then(|end| stat[end + 1..].split_whitespace().nth(1))
+                .and_then(|value| value.parse::<u32>().ok());
+            if let Some(ppid) = ppid {
+                parents.push((pid, ppid));
+            }
+        }
+    }
+    if parents.is_empty() {
+        if let Ok(output) = std::process::Command::new("ps").args(["-A", "-o", "pid=", "-o", "ppid="]).output() {
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                let mut fields = line.split_whitespace().filter_map(|value| value.parse::<u32>().ok());
+                if let (Some(pid), Some(ppid)) = (fields.next(), fields.next()) {
+                    parents.push((pid, ppid));
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    let mut frontier = vec![root];
+    while let Some(parent) = frontier.pop() {
+        for &(pid, ppid) in &parents {
+            if ppid == parent && pid != root && !found.contains(&pid) {
+                found.push(pid);
+                frontier.push(pid);
+            }
+        }
+    }
+    found
+}
+
+#[cfg(unix)]
+fn kill_pids(pids: &[u32]) {
+    for &pid in pids {
+        // SAFETY: kill(2) with a plain pid and signal touches no memory of ours.
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGKILL);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_pids(_pids: &[u32]) {}
+
+fn tool_cancel_file(paths: &HashMap<&str, PathValue>) -> Option<PathBuf> {
+    match paths.get("CANCELFILE") {
+        Some(PathValue::Single(path)) if !path.is_empty() => Some(PathBuf::from(path)),
+        _ => None,
+    }
+}
+
 async fn run_tool_inner<F>(
     tool_path: &str,
     params: &[CliParam],
@@ -204,6 +344,11 @@ where
             return ToolResult::Fail;
         }
     };
+    // The job was force-stopped while its worker was between tools; starting another would undo it.
+    if job_force_stopped(job_id) {
+        eprintln!("[Pandora] {} not started for job {}: the job was force-stopped", tool_path, job_id);
+        return ToolResult::Cancel;
+    }
     let mut cmd = Command::new(tool_path);
     if let Some(label) = crate::lib::mpeg::signature::mini_label() {
         cmd.env(crate::lib::mpeg::signature::NODE_LABEL_ENV, label);
@@ -219,12 +364,35 @@ where
     // of a wedged worker leaves another encoder behind competing for the machine.
     cmd.kill_on_drop(true);
     let mut child = cmd.spawn().expect("Failed to spawn tool");
+    let (_registration, force_stop) = ToolRegistration::new(job_id);
+    // A forced stop that landed between the check above and this registration found nothing to wake.
+    if job_force_stopped(job_id) {
+        force_stop.notify_one();
+    }
     let stdout = child.stdout.take().expect("No stdout");
     let reader = BufReader::new(stdout);
     let mut lines = reader.lines();
     let mut negotiated = false;
 
-    while let Ok(Some(line)) = lines.next_line().await {
+    loop {
+        // `next_line` is cancellation safe, so losing this race to a forced stop drops no output.
+        let line = tokio::select! {
+            line = lines.next_line() => line,
+            _ = force_stop.notified() => {
+                let mut pids = child.id().map(descendant_pids).unwrap_or_default();
+                eprintln!(
+                    "[Pandora] {} ignored the cancel for job {}; killing it and {} process(es) under it",
+                    tool_path, job_id, pids.len()
+                );
+                pids.reverse();
+                kill_pids(&pids);
+                child.kill().await.ok();
+                return ToolResult::Cancel;
+            }
+        };
+        let Ok(Some(line)) = line else {
+            break;
+        };
         println!("{}", line);
         if !negotiated {
             if proto.negotiate(&line).is_ok() {
@@ -251,6 +419,9 @@ where
         .success()
     {
         true => ToolResult::Success,
+        // A tool that died after its job was cancelled was stopped, not broken — killed, or gone
+        // down with the work directory it was writing into — and its worker should say so.
+        false if tool_cancel_file(paths).is_some_and(|path| path.exists()) => ToolResult::Cancel,
         false => ToolResult::Fail,
     }
 }
@@ -532,4 +703,78 @@ mod intro_tests {
 #[inline]
 pub fn string_byte_to_mb(s: &str) -> u16 {
     (s.parse::<u64>().unwrap_or(1) / 1024 / 1024) as u16
+}
+
+#[cfg(all(test, unix))]
+mod force_stop_tests {
+    use super::*;
+
+    fn alive(pid: u32) -> bool {
+        // SAFETY: signal 0 only asks whether the process exists.
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+
+    // A tool that ignores its cancel marker — here a shell waiting on a child that never prints —
+    // is killed together with the process under it, and its worker hears `Cancel`, not `Fail`.
+    #[tokio::test]
+    async fn a_forced_stop_kills_a_tool_that_ignores_its_cancel_and_its_children() {
+        let dir = std::env::temp_dir().join(format!("pn-force-stop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("child.pid");
+        let job_id = 0xF0_5C_0000_0000 + std::process::id() as u64;
+        let script = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
+        let script: &'static str = Box::leak(script.into_boxed_str());
+        let params = [CliParam::Literal("-c"), CliParam::Literal(script)];
+        let pid_file_for_stop = pid_file.clone();
+        let stopper = tokio::spawn(async move {
+            for _ in 0..100 {
+                if pid_file_for_stop.exists() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            force_stop_job_tools(job_id)
+        });
+        let mut proto = Protocol::new(vec![1]);
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            run_tool("/bin/sh", &params, &HashMap::new(), job_id, &mut proto, |_| None),
+        )
+        .await
+        .expect("the forced stop never ended the tool");
+        assert!(matches!(result, ToolResult::Cancel));
+        assert_eq!(stopper.await.unwrap(), 1);
+
+        let child: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        // Give init a moment to reap the orphan before asking whether it is gone.
+        let mut gone = false;
+        for _ in 0..40 {
+            if !alive(child) {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(gone, "the tool's child {child} outlived the forced stop");
+
+        // The mark also refuses the job's next tool.
+        let result = run_tool("/bin/sh", &params, &HashMap::new(), job_id, &mut proto, |_| None).await;
+        assert!(matches!(result, ToolResult::Cancel));
+    }
+
+    // A tool that exits non-zero after its job's marker appeared was stopped, not broken.
+    #[tokio::test]
+    async fn a_tool_failing_after_its_cancel_reports_cancel() {
+        let dir = std::env::temp_dir().join(format!("pn-cancel-exit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cancel = dir.join("CANCEL");
+        std::fs::write(&cancel, b"").unwrap();
+        let params = [CliParam::Literal("-c"), CliParam::Literal("exit 1")];
+        let paths = HashMap::from([("CANCELFILE", PathValue::from(cancel.display().to_string()))]);
+        let mut proto = Protocol::new(vec![1]);
+        let result = run_tool("/bin/sh", &params, &paths, 1, &mut proto, |_| None).await;
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(matches!(result, ToolResult::Cancel));
+    }
 }

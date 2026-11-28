@@ -39,6 +39,12 @@ resvg = { version = "0.47", default-features = false }
 ab_glyph = "0.2"
 age = "0.12.1"
 
+# Signals for a cancel that a tool ignored: the worker kills the tool and every process under it
+# (an ffmpeg that pnmpeg spawned survives its parent's SIGKILL otherwise). Already in the lock
+# through tokio and others; declared because this crate now calls it directly.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # Caramel's kernel reads every pixel of a video and fits its own model. Unoptimised it is many times
 # slower, which turns an idle minute's work into most of an hour, so it is optimised in dev builds
 # too. The rest of Pandora is not.

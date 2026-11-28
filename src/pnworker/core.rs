@@ -172,6 +172,7 @@ pub async fn pn_worker(mut rx: Receiver<JobClass>) {
         do_pick_things(&db, &mut queue, &mut shrine).await;
         do_probe_timeout_things(&db, &mut queue).await;
         do_encode_stall_things(&db, &mut queue, &mut shrine).await;
+        do_cancel_deadline_things(&mut queue);
         check_encode_reboot_epoch(&shrine, &mut encode_reboot_epoch, &mut queue);
         check_idle_encode_reboot_epoch(&shrine, &mut idle_encode_reboot_epoch, &mut queue);
         if do_worker_message_things(&db, &mut queue, &mut shrine).await {
@@ -1672,6 +1673,8 @@ async fn handle_half_job(
                         {
                             if cancel_disposition(&queue[child_pos]) == CancelDisposition::Immediate {
                                 finalize_cancelled_job(db, queue, child_pos).await;
+                            } else if queue[child_pos].cancel_requested_at.is_none() {
+                                queue[child_pos].cancel_requested_at = Some(unix_now());
                             }
                         }
                     }
@@ -1706,6 +1709,8 @@ async fn handle_half_job(
                 }
                 if disposition == CancelDisposition::Immediate {
                     finalize_cancelled_job(db, queue, pos).await;
+                } else if queue[pos].cancel_requested_at.is_none() {
+                    queue[pos].cancel_requested_at = Some(unix_now());
                 }
             }
         }
@@ -3159,6 +3164,38 @@ async fn do_probe_timeout_things(db: &JobDb, queue: &mut Vec<Job>) {
 // that pair retries a poisoned job forever — silently, with no terminal state and no message. This
 // is the thing that turns one stuck job into a bot that looks frozen.
 const ENCODE_STALL_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+
+// How long a tool gets to notice its job's `CANCEL` marker before it is killed. Every tool checks
+// at least every few seconds while it is healthy, so a minute is only ever reached by one that is
+// stuck — and a cancel nobody can make take effect is a job somebody has to restart Pandora to end.
+const CANCEL_GRACE: Duration = Duration::from_secs(60);
+
+// Whether a marker cancel has gone unanswered long enough to force. Leased jobs are excluded: their
+// cancel is the node's to carry out, and it runs this same check on its own copy of the job.
+fn cancel_overdue(job: &Job, now: Duration) -> bool {
+    !job.cancel_escalated
+        && job.link_node.is_none()
+        && job
+            .cancel_requested_at
+            .is_some_and(|at| now.saturating_sub(at) >= CANCEL_GRACE)
+}
+
+// The second half of a cancel, for a tool that never read its marker. Killing it makes `run_tool`
+// return `Cancel`, so the job still ends through its worker's ordinary cancelled report rather
+// than being torn down here underneath a worker that may still be running.
+fn do_cancel_deadline_things(queue: &mut [Job]) {
+    let now = unix_now();
+    for job in queue.iter_mut().filter(|job| cancel_overdue(job, now)) {
+        job.cancel_escalated = true;
+        let stopped = crate::pnworker::util::force_stop_job_tools(job.job_id);
+        eprintln!(
+            "[Pandora] job {} did not answer its cancel within {}s; force-stopped {} tool(s)",
+            job.job_id,
+            CANCEL_GRACE.as_secs(),
+            stopped
+        );
+    }
+}
 
 fn encode_stalled(job: &Job, now: Duration) -> bool {
     if job.forward_parent.is_some()
@@ -5132,6 +5169,10 @@ pub struct Job {
     // does not: a lease that expires instead. Without it the watchdog requeues the job and runs to
     // completion the very work that was asked to stop.
     pub link_cancelled: bool,
+    // When a cancel was left to the job's worker as a marker, and whether the grace period ran out
+    // and its tools were force-stopped. Read only by `do_cancel_deadline_things`.
+    pub cancel_requested_at: Option<Duration>,
+    pub cancel_escalated: bool,
     // Set on a leased job whose output belongs to the coordinator rather than to the node that
     // produced it: an HLS-only release is served for twelve hours from the machine that publishes
     // it, and a node has no public hostname to serve it from. The node encodes, holds at
@@ -5285,6 +5326,8 @@ impl Job {
             link_avoid_nodes: Vec::new(),
             link_avoid_since: None,
             link_cancelled: false,
+            cancel_requested_at: None,
+            cancel_escalated: false,
             link_return_output: false,
             link_drive_only: None,
             pick_then: None,
@@ -5391,6 +5434,8 @@ impl Job {
             link_avoid_nodes: Vec::new(),
             link_avoid_since: None,
             link_cancelled: false,
+            cancel_requested_at: None,
+            cancel_escalated: false,
             link_return_output: false,
             link_drive_only: None,
             pick_then: None,
@@ -5498,6 +5543,24 @@ mod tests {
 
     // A download held here has nothing running and ends at once; one already sent to the
     // downloader must keep its marker, because the downloader is the only thing that can stop it.
+    // A marker cancel is forced once its grace period passes, once, and never for a leased job,
+    // whose node carries out the cancel itself.
+    #[test]
+    fn an_unanswered_cancel_is_forced_once_after_its_grace_period() {
+        let mut job = pending_download(Stage::Downloading);
+        let now = Duration::from_secs(10_000);
+        assert!(!cancel_overdue(&job, now));
+        job.cancel_requested_at = Some(now - CANCEL_GRACE + Duration::from_secs(1));
+        assert!(!cancel_overdue(&job, now));
+        job.cancel_requested_at = Some(now - CANCEL_GRACE);
+        assert!(cancel_overdue(&job, now));
+        let mut leased = job.clone();
+        leased.link_node = Some("kagami".to_string());
+        assert!(!cancel_overdue(&leased, now));
+        job.cancel_escalated = true;
+        assert!(!cancel_overdue(&job, now));
+    }
+
     #[test]
     fn a_download_already_sent_to_the_downloader_is_cancelled_by_marker() {
         assert_eq!(
