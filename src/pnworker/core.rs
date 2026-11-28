@@ -337,7 +337,12 @@ async fn handle_drive_delete(db: &JobDb, request: DriveDeleteRequest) {
     };
     if row.channel_id as u64 != request.channel_id
         || !request.may_delete(row.author as u64)
-        || row.stage != 6
+        // Cancelled as well as Uploaded: a cancel mid-upload can leave a finished Drive copy, and
+        // only a job that actually holds a deletion capability gets past the lookup below.
+        || !matches!(
+            crate::lib::db::core::stage_from_int(row.stage),
+            Some(Stage::Uploaded | Stage::Cancelled)
+        )
         || ![
             JobType::Encode as u16 as i64,
             JobType::Pancode as u16 as i64,

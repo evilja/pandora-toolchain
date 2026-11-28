@@ -2,7 +2,7 @@ use crate::lib::db::core::JobDb;
 use crate::lumiere_broker::LumiereClient;
 use crate::pnworker::core::{Job, JobType, Stage};
 use crate::pnworker::messages::{
-    MessagePayload, UPLOAD_BACKUP_PROG, UPLOAD_DONE, UPLOAD_PROG,
+    JOB_CANCELLED, MessagePayload, UPLOAD_BACKUP_PROG, UPLOAD_DONE, UPLOAD_PROG,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -59,7 +59,12 @@ pub async fn persist_job_drive_upload(
     payload: &MessagePayload,
     stage: Option<Stage>,
 ) -> Result<(), String> {
-    if stage != Some(Stage::Uploaded) || !drive_deletable_job_type(job.job_type) {
+    // A cancel that lands while other hosts are still uploading reports the hosts that finished,
+    // Drive included. That copy is public and linked from the job, so its owner has to be able to
+    // retract it exactly as they could a completed one.
+    if !matches!(stage, Some(Stage::Uploaded | Stage::Cancelled))
+        || !drive_deletable_job_type(job.job_type)
+    {
         return Ok(());
     }
     let Some(capability) = capability_from_payload(payload) else {
@@ -228,7 +233,9 @@ fn capability_from_payload(payload: &MessagePayload) -> Option<DriveCapability> 
     let MessagePayload::Progress(id, args) = payload else {
         return None;
     };
-    if *id != UPLOAD_PROG && *id != UPLOAD_DONE && *id != UPLOAD_BACKUP_PROG {
+    // A cancelled upload's payload is built by the same function as a finished one, so the Drive
+    // fields sit at the same indices; it simply has none when nothing reached Drive.
+    if *id != UPLOAD_PROG && *id != UPLOAD_DONE && *id != UPLOAD_BACKUP_PROG && *id != JOB_CANCELLED {
         return None;
     }
     Some(DriveCapability {
@@ -346,6 +353,22 @@ mod tests {
             ],
         );
         assert_eq!(capability_from_payload(&payload).unwrap().file_id, "file-id");
+    }
+
+    // A cancel that arrived after Drive finished still reports that copy, and its owner must be
+    // able to retract it; a cancel with nothing uploaded carries no capability at all.
+    #[test]
+    fn a_cancel_after_drive_finished_keeps_the_capability() {
+        let payload = MessagePayload::Progress(
+            JOB_CANCELLED,
+            vec![
+                "drive".into(), String::new(), String::new(), String::new(), String::new(),
+                "file-id".into(), "folder-id".into(), "guild:1".into(), "delete-token".into(),
+                "smartcode".into(),
+            ],
+        );
+        assert_eq!(capability_from_payload(&payload).unwrap().delete_token, "delete-token");
+        assert_eq!(capability_from_payload(&MessagePayload::Static(JOB_CANCELLED)), None);
     }
 
     #[test]
