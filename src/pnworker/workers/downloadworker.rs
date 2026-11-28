@@ -367,7 +367,10 @@ async fn run_download_job(
         None,
     ))
     .ok();
-    if job_cancelled(&directory) {
+    // A missing work directory means the job was already ended and cleaned up while this request
+    // waited for a slot. Every later step creates the directories it writes into, so carrying on
+    // would download the whole source into a directory nothing will ever remove again.
+    if job_cancelled(&directory) || !directory.try_exists().unwrap_or(true) {
         tx.send((
             job_id,
             MessagePayload::Static(JOB_CANCELLED),
@@ -378,7 +381,7 @@ async fn run_download_job(
         return;
     }
 
-    let mut planner = if let Some(mode) = aot_mode {
+    let mut planner =if let Some(mode) = aot_mode {
         start_download_planner(&directory, &pnmpeg_path, &pnass_path, job_id, mode).await
     } else {
         None

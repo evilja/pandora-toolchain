@@ -2107,7 +2107,15 @@ fn cancel_disposition(job: &Job) -> CancelDisposition {
     if job.encode_dispatched {
         return CancelDisposition::CancelFile;
     }
-    if job.duplicate_source.is_some() || matches!(job.worker.as_str(), "dwl-pending" | "key-wait") {
+    if job.duplicate_source.is_some() || job.worker == "key-wait" {
+        return CancelDisposition::Immediate;
+    }
+    // `dwl-pending` names two different things. At `Queued` the job is held here and nothing has
+    // it, so ending it now is right. At `Downloading` it has already been sent to the downloader,
+    // which may be holding it in its own backlog until a slot frees: deleting the work directory
+    // then deletes the marker too, and the downloader later finds no cancel, recreates the
+    // directory and fetches the whole source for a job nobody is tracking any more.
+    if job.worker == "dwl-pending" && job.ready == Stage::Queued {
         return CancelDisposition::Immediate;
     }
     match job.ready {
@@ -5415,6 +5423,35 @@ mod tests {
         assert!(witch.may_cancel(8));
         assert_eq!(witch.job_id, 99);
         assert!(matches!(witch.job_type, JobType::Cancel));
+    }
+
+    fn pending_download(ready: Stage) -> Job {
+        let mut job = Job::new_api(
+            1,
+            100,
+            JobType::Encode,
+            TorrentType::Link("https://nyaa.si/view/1".to_string()),
+            Vec::new(),
+            "en".to_string(),
+            None,
+        );
+        job.worker = "dwl-pending".to_string();
+        job.ready = ready;
+        job
+    }
+
+    // A download held here has nothing running and ends at once; one already sent to the
+    // downloader must keep its marker, because the downloader is the only thing that can stop it.
+    #[test]
+    fn a_download_already_sent_to_the_downloader_is_cancelled_by_marker() {
+        assert_eq!(
+            cancel_disposition(&pending_download(Stage::Queued)),
+            CancelDisposition::Immediate
+        );
+        assert_eq!(
+            cancel_disposition(&pending_download(Stage::Downloading)),
+            CancelDisposition::CancelFile
+        );
     }
 
     // An encode holding a pack's file list open, as `do_pick_things` leaves it.
