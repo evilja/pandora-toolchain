@@ -58,6 +58,18 @@ idle = true       # run only while no ordinary encode does, and pause when one i
   arguments to ffmpeg — so it is off unless a file says otherwise. An idle preset never chunks,
   whatever it declares: occupying every core is the opposite of what it asked for.
 
+A preset may also fix its GOP in seconds of the source rather than in frames:
+
+```toml
+[video]
+gop_seconds = 2.0   # a keyframe every round(fps * 2) frames, none at scene cuts
+```
+
+pnmpeg probes the frame rate and turns it into `keyint=N:min-keyint=N:scenecut=0` in
+`x264_params` (for a non-x264 codec, `-g N -keyint_min N -sc_threshold 0`). `standard`, `720p` and
+`480p` carry `gop_seconds = 2.0`, so HLS segments are cut on an even cadence; a copy of
+`standard.toml` made before that line existed encodes without it.
+
 Unlike `aot`, `chunked` cannot be declared onto an encode that is not eligible for it: the chunk
 scheduler drives libx264 directly and applies a filter chain of its own, so a preset that is not
 `libx264` or that scales encodes linearly however it is declared, and says so on stderr rather than

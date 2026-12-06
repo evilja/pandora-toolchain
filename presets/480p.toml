@@ -12,6 +12,8 @@ profile = "high"
 level = "4.1"
 crf = 17
 preset = "fast"
+# A keyframe every two seconds of the source and none at scene cuts, so HLS cuts even segments.
+gop_seconds = 2.0
 
 [audio]
 codec = "aac"

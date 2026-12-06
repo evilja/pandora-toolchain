@@ -294,6 +294,9 @@ pub struct PresetVideo {
     pub bufsize: Option<String>,
     pub maxrate: Option<String>,
     pub keyframe: Option<String>,
+    // A fixed GOP, in seconds of the source rather than frames: the encode pins keyframes to every
+    // `round(fps * gop_seconds)` frames and turns scene-cut keyframes off. See `with_frame_rate`.
+    pub gop_seconds: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -366,6 +369,8 @@ pub struct ResolvedPreset {
     // Whether the encode runs as background work. A built-in never declares it.
     pub idle: Option<bool>,
     pub crf_mode: CrfMode,
+    // A fixed GOP length in seconds, turned into frames once the source's frame rate is known.
+    pub gop_seconds: Option<f64>,
     // True when this came off disk, so a log can say which of the two an encode used. An operator
     // who edits a preset and sees no change needs to know the file was never read.
     pub from_file: bool,
@@ -550,6 +555,66 @@ impl ResolvedPreset {
         preset
     }
 
+    // This preset with its GOP turned from seconds into frames for a source at `fps`: a keyframe
+    // every `round(fps * gop_seconds)` frames, the same minimum, and no scene-cut keyframes — the
+    // equivalent of `-g 48 -keyint_min 48 -sc_threshold 0` at 23.976.
+    //
+    // HLS cuts segments only on keyframes, so with scene cuts on, a segment ends wherever the
+    // nearest scene change happened to put one and the player is served uneven segments, with a
+    // stray keyframe wedged in beside the regular ones. A fixed cadence makes every segment
+    // boundary land on one.
+    //
+    // For libx264 it goes into `-x264-params` rather than beside it, because that is the one place
+    // both halves of an encode read: ffmpeg takes it as an argument, and the chunk and ahead-of-time
+    // encoders take it as their `x264_params`. Anything else gets ffmpeg's own options. Applying it
+    // twice replaces the earlier GOP rather than appending a second one.
+    pub fn with_frame_rate(&self, fps: f64) -> ResolvedPreset {
+        let mut preset = self.clone();
+        let Some(frames) = self.gop_frames(fps) else {
+            return preset;
+        };
+        let gop = format!("keyint={frames}:min-keyint={frames}:scenecut=0");
+        if self.encodes_with_x264() {
+            let existing = preset.params.iter().position(|param| matches!(param, FfmpegParams::X264Params(_)));
+            match existing {
+                Some(index) => {
+                    let FfmpegParams::X264Params(current) = &preset.params[index] else { unreachable!() };
+                    let kept: Vec<&str> = current
+                        .split(':')
+                        .filter(|pair| {
+                            let key = pair.split('=').next().unwrap_or_default();
+                            !pair.is_empty() && !matches!(key, "keyint" | "min-keyint" | "scenecut")
+                        })
+                        .collect();
+                    let merged = if kept.is_empty() { gop } else { format!("{}:{gop}", kept.join(":")) };
+                    preset.params[index] = FfmpegParams::X264Params(Cow::Owned(merged));
+                }
+                None => {
+                    let at = preset.params.iter().position(|param| matches!(param, FfmpegParams::Cv(_))).map_or(0, |index| index + 1);
+                    preset.params.insert(at, FfmpegParams::X264Params(Cow::Owned(gop)));
+                }
+            }
+        } else {
+            preset.params.retain(|param| !matches!(param, FfmpegParams::Keyframe(_)));
+            let at = preset.params.iter().position(|param| matches!(param, FfmpegParams::Cv(_))).map_or(0, |index| index + 1);
+            preset.params.insert(at, FfmpegParams::Passthrough(vec![
+                "-g".to_string(), frames.to_string(),
+                "-keyint_min".to_string(), frames.to_string(),
+                "-sc_threshold".to_string(), "0".to_string(),
+            ]));
+        }
+        preset
+    }
+
+    // The GOP in frames at `fps`, or None when the preset does not fix one or the rate is unusable.
+    pub fn gop_frames(&self, fps: f64) -> Option<u32> {
+        let seconds = self.gop_seconds.filter(|seconds| seconds.is_finite() && *seconds > 0.0)?;
+        if !fps.is_finite() || fps <= 0.0 {
+            return None;
+        }
+        Some(((fps * seconds).round() as u32).max(1))
+    }
+
     // Whether a CRF per scene is what the encode gets. The chunk encoders switch CRF at every scene
     // themselves; the ffmpeg paths are handed the scenes as x264 zones from a scene pass first.
     pub fn caramel_analysis(&self) -> bool {
@@ -632,6 +697,9 @@ pub fn apply_x264_zones(params: &mut Vec<FfmpegParams>, zones: &str) {
         }
     }
 }
+
+// The GOP the standard presets fix, in seconds: `-g 48` at 23.976, whatever the source's rate.
+pub const STANDARD_GOP_SECONDS: f64 = 2.0;
 
 // The built-in table, by the same names `server_effects::preset_from_name` accepts. `x264` is here
 // because that is what the encode worker has always passed on pnmpeg's command line.
@@ -786,6 +854,9 @@ pub fn resolve(name: &str) -> Option<ResolvedPreset> {
         chunked: None,
         idle: None,
         crf_mode: CrfMode::Fixed,
+        // The standard preset, and the two that are it plus a height cap, fix a two-second GOP so
+        // HLS can cut even segments out of them. See `with_frame_rate`.
+        gop_seconds: matches!(canonical.as_str(), "standard" | "x264" | "720p" | "480p").then_some(STANDARD_GOP_SECONDS),
         from_file: false,
     })
 }
@@ -799,6 +870,7 @@ fn resolved_from_file(name: &str, file: &PresetFile) -> ResolvedPreset {
         chunked: file.chunked,
         idle: file.idle,
         crf_mode: file.crf_mode,
+        gop_seconds: file.video.gop_seconds,
         from_file: true,
     };
     if file.crf_mode == CrfMode::CaramelAnalysis && !preset.encodes_with_x264() {
@@ -955,6 +1027,7 @@ mod tests {
                 (from_builtin.wants_linear_aot(), from_builtin.wants_chunked_encode()),
                 "{name} encodes on a different schedule than its built-in"
             );
+            assert_eq!(from_file.gop_seconds, from_builtin.gop_seconds, "{name} fixes a different GOP than its built-in");
         }
     }
 
@@ -1324,6 +1397,38 @@ mod tests {
     }
 
     // The downscaling presets are the standard preset plus a frame-height cap: if they ever drift
+    // The standard GOP is two seconds of the source, so it follows the frame rate, lands in the
+    // x264 parameters every encoder reads, and replaces itself instead of stacking.
+    #[test]
+    fn standard_gop_is_two_seconds_of_the_source() {
+        let standard = resolve("standard").unwrap();
+        let film = standard.with_frame_rate(24000.0 / 1001.0);
+        assert_eq!(
+            film.x264_settings().x264_params.as_deref(),
+            Some("aq-strength=0.8:aq-mode=3:keyint=48:min-keyint=48:scenecut=0")
+        );
+        assert!(standard.with_frame_rate(30000.0 / 1001.0).x264_settings().x264_params.unwrap().ends_with("keyint=60:min-keyint=60:scenecut=0"));
+        let again = film.with_frame_rate(25.0).x264_settings().x264_params.unwrap();
+        assert_eq!(again, "aq-strength=0.8:aq-mode=3:keyint=50:min-keyint=50:scenecut=0");
+        for name in ["720p", "480p", "x264"] {
+            assert_eq!(resolve(name).unwrap().gop_frames(24000.0 / 1001.0), Some(48), "{name}");
+        }
+        for name in ["veryslow", "pseudolossless", "dummy", "gpu", "av1"] {
+            let preset = resolve(name).unwrap();
+            assert_eq!(preset.with_frame_rate(23.976).aot_compatibility(), preset.aot_compatibility(), "{name}");
+        }
+        assert_eq!(standard.gop_frames(0.0), None);
+    }
+
+    #[test]
+    fn a_fixed_gop_without_x264_uses_ffmpegs_own_options() {
+        let mut gpu = resolve("gpu").unwrap();
+        gpu.gop_seconds = Some(2.0);
+        let args = gpu.with_frame_rate(25.0).video_encoder_args();
+        let at = args.iter().position(|arg| arg == "-g").unwrap();
+        assert_eq!(&args[at..at + 6], ["-g", "50", "-keyint_min", "50", "-sc_threshold", "0"]);
+    }
+
     // on CRF, x264 params or anything else, a 720p release stops being comparable to a source-
     // resolution one encoded from the same settings.
     #[test]
