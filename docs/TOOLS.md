@@ -98,16 +98,16 @@ AAC. An unreadable codec probe also selects the AAC encoder. Ordinary encodes us
 bitrate, sample rate, and channel options when encoding AAC. The ahead-of-time handoff and
 parallel audio passes use 192 kbit/s.
 
-`standard` (and `720p` / `480p`, which are it plus a height cap) fixes a **two-second GOP**: before
-any encode path reads the preset, pnmpeg probes the input's frame rate and adds
-`keyint=N:min-keyint=N:scenecut=0` to its `-x264-params`, with `N = round(fps * 2)` — 48 at 23.976,
-60 at 29.97; an unreadable rate counts as 23.976. It is the same as `-g 48 -keyint_min 48
--sc_threshold 0`, written where the chunk and ahead-of-time encoders read it too, so every half of
-one encode has the same cadence. Scene-cut keyframes are off because HLS can only cut a segment on a
-keyframe: with them on, segments end wherever a scene change put one. A preset file asks for the
-same with `gop_seconds` under `[video]` (libx264 gets it in `-x264-params`, any other encoder as
-`-g`/`-keyint_min`/`-sc_threshold`). The Caramel lab, report, training and backfill runs leave it
-out, since their dataset is keyed by the encoder settings.
+`standard` (and `720p` / `480p`, which are it plus a height cap) puts a keyframe on every HLS
+segment boundary: `-force_key_frames expr:gte(t,n_forced*4)`, four seconds being
+`hls::SEGMENT_SECONDS`. x264 keeps its own scene-cut keyframes in between. The HLS muxer closes a
+segment at the first keyframe at or past each multiple of four seconds, so with one forced exactly
+there every segment is 4.004 s at 23.976, where scene cuts alone gave anything from 0.3 to 7 s. A
+fixed two-second GOP with scene cuts off (`-g 48 -sc_threshold 0`) evens the segments out as well,
+but on clean anime it cost 16-20% more bitrate for the same VMAF/XPSNR against 6-11% for this, because
+its keyframes ignore the picture. The option is among the preset's encoder arguments, so the
+ahead-of-time encode runs with it and its compatibility key covers it. A preset file sets it with
+`force_key_frames` under `[video]`; the chunk encoders drive libx264 directly and cannot apply it.
 
 The file format and its `hardware` tag are described in [WORKER.md](WORKER.md) and
 [LINK.md](LINK.md#purpose); reference copies of every built-in live in `presets/`.

@@ -1764,20 +1764,6 @@ async fn main() {
             preset.crf_mode = pandora_toolchain::lib::mpeg::preset::CrfMode::CaramelAnalysis;
         }
     }
-    // A preset with a fixed GOP is given it in frames before anything reads its settings, so the
-    // speculative prefix, the chunk encoders and the foreground encode all agree on it. The Caramel
-    // lab and training runs are left alone: their dataset is keyed by the encoder settings, and a
-    // GOP is not a setting their measurements depend on.
-    let lab_run = args.caramel_lab || args.caramel_report || args.caramel_train || args.caramel_backfill;
-    if let Some(preset) = active_preset.as_mut().filter(|preset| preset.gop_seconds.is_some() && !lab_run) {
-        let fps = log
-            .step("ffprobe framerate (GOP)", || ffprobe_framerate(&args.input))
-            .filter(|(_, den)| *den > 0)
-            .map(|(num, den)| num as f64 / den as f64)
-            .unwrap_or(24000.0 / 1001.0);
-        *preset = preset.with_frame_rate(fps);
-        log.line(&format!("GOP {:?} frames at {fps:.3} fps", preset.gop_frames(fps)));
-    }
     let active_preset = active_preset;
     // Resolved once, here, because every encode path burns it in and they all have to agree: the
     // speculative prefix, the chunk encoders, and the foreground encode each produce part of one
@@ -2295,12 +2281,7 @@ async fn main() {
         } else {
             // The join re-encodes, so it wants the same standard preset an ordinary encode uses —
             // including an operator's file, or a join would ship at different settings.
-            let standard = resolve_preset("standard").unwrap();
-            let fps = ffprobe_framerate(&args.input)
-                .filter(|(_, den)| *den > 0)
-                .map(|(num, den)| num as f64 / den as f64)
-                .unwrap_or(24000.0 / 1001.0);
-            let mut p = standard.with_frame_rate(fps).params;
+            let mut p = resolve_preset("standard").unwrap().params;
             p.insert(0, FfmpegParams::Safe(Cow::Borrowed("0")));
             p.insert(0, FfmpegParams::Format(Cow::Borrowed("concat")));
             p

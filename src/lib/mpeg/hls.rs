@@ -76,8 +76,10 @@ pub struct HlsNames {
 
 // How long a segment is asked to be. Stream copy can only cut on a keyframe, so this is a target
 // the encoder's IDR spacing rounds up: the muxer closes a segment at the first keyframe at or past
-// this mark, and x264 places those on scene cuts rather than on a fixed grid.
-const SEGMENT_SECONDS: &str = "4";
+// `n * SEGMENT_SECONDS` of the stream. The standard presets force a keyframe on exactly those marks
+// (`preset::SEGMENT_KEYFRAMES`), so their segments come out even; any other encode's keyframes sit
+// wherever x264's scene cuts put them, and its segments run long or short to match.
+pub const SEGMENT_SECONDS: &str = "4";
 
 // The resolution a name is labelled with. A source whose height nothing could measure still has to
 // be published; 1080p is the label the upload worker falls back to for the same reason, so the two
