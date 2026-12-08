@@ -31,6 +31,7 @@ use pandora_toolchain::lib::mpeg::caramel::{
 use pandora_toolchain::lib::mpeg::caramel_lab::{LabGuide, LabRequest, LabSample, read_dataset, run_lab, series_key};
 use pandora_toolchain::lib::mpeg::caramel_train::{self, ModelGuide, TrainRequest, train_dataset};
 use pandora_toolchain::lib::mpeg::preset::apply_x264_zones;
+use pandora_toolchain::lib::mpeg::fonts;
 use pandora_toolchain::lib::protocol::core::{Protocol, Schema, ToolInfo};
 use std::str::FromStr;
 use clap::Parser;
@@ -571,6 +572,50 @@ fn without_subtitles(chain: &str) -> String {
         out = regex::Regex::new(&pattern).unwrap().replace_all(&out, "").into_owned();
     }
     if out.trim().is_empty() { "null".to_string() } else { out }
+}
+
+// Installs the fonts the source video carries before anything burns its subtitles in, so libass
+// finds them through fontconfig like any font installed with `/font`. Every run that renders
+// subtitles onto the episode harvests: the download-time planners (which read a growing file and
+// so wait for its header first) and the foreground encode. AOT chunks are children of the planner
+// and find the fonts it already installed; joins, Studio and the concat pass render nothing from
+// the source's subtitles.
+fn harvest_source_fonts(args: &Args, log: &mut ToolLog) {
+    if args.ass.is_none()
+        || args.aot_chunk
+        || args.extractsubs
+        || args.studio
+        || args.concat
+        || args.legacyconcat
+        || args.joinconcat
+        || args.joinass
+    {
+        return;
+    }
+    let source = if args.linear_prefix || args.plan_prefix {
+        let waited = std::time::Instant::now();
+        match fonts::wait_for_prefix_header(Path::new(&args.input), args.cancelfile.as_deref().map(Path::new)) {
+            Some(source) => {
+                log.line(&format!(
+                    "embedded fonts: container header of {} available after {:.1}s",
+                    source.display(),
+                    waited.elapsed().as_secs_f64()
+                ));
+                source
+            }
+            None => {
+                log.line("embedded fonts: the download's header never arrived; encoding without the source's fonts");
+                return;
+            }
+        }
+    } else {
+        PathBuf::from(&args.input)
+    };
+    let started = std::time::Instant::now();
+    let harvest = fonts::harvest_embedded_fonts(&source, &mut |line| log.line(line));
+    if harvest.found > 0 {
+        log.line(&format!("{} ({:.2}s)", fonts::describe(&harvest), started.elapsed().as_secs_f64()));
+    }
 }
 
 fn encodes_in_chunks(preset: Option<&ResolvedPreset>) -> bool {
@@ -1909,6 +1954,7 @@ async fn main() {
             }
         }
     }
+    harvest_source_fonts(&args, &mut log);
     if args.linear_prefix {
         let Some(job_id) = args.aot_job_id else {
             eprintln!("pnmpeg: --aot-job-id is required with --linear-prefix");

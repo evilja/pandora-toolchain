@@ -90,6 +90,27 @@ info-level diagnostics and writes its stderr, including libass `fontselect` line
 and selected font), into pnmpeg's `.run.log` beside `--logfile`. Idle-gated encodes use the same
 logging path; diagnostics are drained independently of progress and download feeding.
 
+**Embedded fonts.** Before any run that burns the subtitle in (`--linear-prefix`, `--plan-prefix`,
+and the foreground encode — not `--aot-chunk`, joins, Studio or the concat pass), pnmpeg installs
+the fonts the source video carries as attachments (`src/lib/mpeg/fonts.rs`). libass only resolves
+through system fontconfig: the `ass` filter never sees the attachments of the video it draws on,
+so a release whose subtitle kept the source's styles used to be burned in with whatever fontconfig
+substituted. Each font attachment is dumped to a path pnmpeg chooses (never the attachment's own
+filename tag, which the release controls), checked for an sfnt header and a readable `name` table
+(at most 64 MiB), then deduplicated twice: byte-identical to a font already in
+`DB/fontconfig/embedded` (files are named `<stem>.<md5>.<ext>`), or every family/full/PostScript
+name it answers to is already provided by an installed font, whether that is an operator's `/font`
+bucket or the OS's. One new name is enough to keep a font — a static `Roboto Medium` is new even
+where a `Roboto` family is installed, because libass matches the requested name. What survives is
+written to `DB/fontconfig/embedded` and to `/usr/local/share/fonts/pandora/embedded` (the user
+font directory as fallback), and `fc-cache` refreshes that directory before ffmpeg starts. The
+collection is permanent: later episodes, other servers and linked nodes all use it. A planner reads
+a download that is still growing into a preallocated file, so it first waits — up to ten minutes,
+or until cancelled — for the contiguous prefix to pass the first video packet, which is after the
+Matroska attachments; a header that never arrives means encoding without the source's fonts, never
+reading zeroes as a font. The `.run.log` records one `embedded fonts:` line with the counts and each
+installed file and its names, ahead of the `fontselect` lines.
+
 Release encodes invoke pnmpeg with `--lang jpn`. pnmpeg selects the first audio stream tagged
 `jpn`; when the input has no such tag, it falls back to the first audio stream instead of failing
 the job. This applies to the ordinary, ahead-of-time handoff, and parallel encode paths because all

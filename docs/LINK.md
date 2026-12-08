@@ -672,7 +672,9 @@ exactly when the corpus does and there is no counter for `/cfont` to remember to
 
 - Fonts land in `DB/fontconfig/<bucket>`, which is where the startup installer already copies from
   into the OS font path — libass resolves through system fontconfig, so a synced font is not a
-  usable font until that has run.
+  usable font until that has run. That includes the `embedded` bucket pnmpeg fills with fonts
+  harvested from source attachments ([TOOLS.md](TOOLS.md)), so a font collected on the coordinator
+  reaches every node; one a node harvests itself stays on that node, since fonts are never pruned.
 - Intros land in `DB/cache/link-intros/<group>` and outros in `DB/cache/link-outros/<group>`,
   deliberately apart from anything an operator hand-placed, because pnmpeg writes compatibility
   variants back into whatever folder it is given. The two roots are also apart from each other,

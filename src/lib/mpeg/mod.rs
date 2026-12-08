@@ -1,4 +1,5 @@
 pub mod core;
+pub mod fonts;
 pub mod caramel;
 pub mod caramel_lab;
 pub mod caramel_train;
