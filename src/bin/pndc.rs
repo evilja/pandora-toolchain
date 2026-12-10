@@ -4241,6 +4241,11 @@ async fn main() {
     {
         std::process::exit(78);
     }
+    // After setup, which reads a terminal and must see one; before everything else, so the console
+    // file holds the whole of a run. See `lib::console`.
+    if pandora_toolchain::lib::console::capture() {
+        println!("[Pandora] console captured to {}", pandora_toolchain::lib::console::console_path().display());
+    }
     ensure_command_ranks_file();
     pandora_toolchain::lib::bin::ensure_startup_binaries().await;
     warm_font_name_cache();

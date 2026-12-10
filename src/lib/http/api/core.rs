@@ -253,6 +253,7 @@ pub async fn serve(tx: Sender<JobClass>, port: u16) -> Result<(), Box<dyn std::e
         .route("/accounts", get(super::account::list).post(super::account::create))
         .route("/accounts/:username/update", post(super::account::update))
         .route("/accounts/:username/delete", post(super::account::remove))
+        .route("/console", get(super::logs::console))
         .route("/jobs/:id/logs", get(super::logs::list_logs))
         .route("/jobs/:id/logs.zip", get(super::logs::download_logs))
         .route("/jobs/:id/logs/:name", get(super::logs::read_log))

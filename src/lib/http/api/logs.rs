@@ -137,3 +137,51 @@ async fn lookup(job_id: u64) -> Result<JobLogs, Response> {
         Err(error) => Err((StatusCode::INTERNAL_SERVER_ERROR, error).into_response()),
     }
 }
+
+#[derive(Deserialize)]
+pub(super) struct ConsoleQuery {
+    #[serde(default)]
+    lines: Option<usize>,
+    #[serde(default)]
+    since: Option<u64>,
+    #[serde(default)]
+    grep: Option<String>,
+}
+
+const DEFAULT_CONSOLE_LINES: usize = 200;
+const MAX_CONSOLE_LINES: usize = 5000;
+
+// pndc's own console (see `lib::console`): the last `lines` records, optionally only those at or
+// after the unix second `since` and those containing `grep` (case-insensitive), as plain text,
+// one `<unix> <O|E> <text>` record per line. Privileged, because the console carries whatever any
+// part of the bot chose to print.
+pub(super) async fn console(
+    Extension(auth): Extension<ApiAuth>,
+    Query(query): Query<ConsoleQuery>,
+) -> Response {
+    if let Err(resp) = require_privileged(&auth) {
+        return resp;
+    }
+    let lines = query.lines.unwrap_or(DEFAULT_CONSOLE_LINES).clamp(1, MAX_CONSOLE_LINES);
+    let since = query.since;
+    let grep = query.grep;
+    let records = tokio::task::spawn_blocking(move || {
+        crate::lib::console::read_console(&crate::lib::console::ConsoleQuery {
+            lines,
+            since,
+            grep: grep.as_deref(),
+        })
+    })
+    .await
+    .unwrap_or_default();
+    if records.is_empty() && !crate::lib::console::console_path().exists() {
+        return (
+            StatusCode::NOT_FOUND,
+            "console capture is off on this machine (it runs on Unix hosts, Docker included)\n",
+        )
+            .into_response();
+    }
+    let mut body = records.join("\n");
+    body.push('\n');
+    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], body).into_response()
+}
