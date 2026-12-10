@@ -1,5 +1,4 @@
 use serenity::{
-    Client,
     all::{ActivityData, ChannelType, CommandOptionType, ComponentInteraction, ComponentInteractionDataKind, Context, CreateEmbed, CreateMessage, EditInteractionResponse, EditMessage, GatewayIntents, Interaction, Message, OnlineStatus, Permissions, Ready},
     builder::{CreateActionRow, CreateCommand, CreateCommandOption, CreateInteractionResponse, CreateInteractionResponseMessage, CreateSelectMenu, CreateSelectMenuKind, CreateSelectMenuOption, EditChannel},
     prelude::*,
@@ -155,7 +154,7 @@ async fn handle_encode_command(
                 return;
             }
             let attachment_bytes = match option_attachment(command, "subtitle") {
-                Some(attachment) => match attachment.download().await {
+                Some(attachment) => match download_attachment(&attachment).await {
                     Ok(bytes) => bytes,
                     Err(e) => {
                         command_error(ctx, command, format!("Failed to download subtitle: {}", e)).await;
@@ -4353,7 +4352,10 @@ async fn main() {
         return;
     }
 
-    let mut discord = Client::builder(env.get(TOKEN).cloned().unwrap_or_default(), GatewayIntents::all())
+    let http = serenity::http::HttpBuilder::new(env.get(TOKEN).cloned().unwrap_or_default())
+        .client(discord_http_client())
+        .build();
+    let mut discord = serenity::client::ClientBuilder::new_with_http(http, GatewayIntents::all())
         .event_handler(Handler { tx })
         .await
         .unwrap();

@@ -53,7 +53,7 @@ async fn set_attribute(
 
     let mut notes: Vec<String> = Vec::new();
     if let Some(attachment) = file {
-        let bytes = match attachment.download().await {
+        let bytes = match download_attachment(&attachment).await {
             Ok(bytes) => bytes,
             Err(e) => {
                 command_error(ctx, command, format!("Failed to download `{}`: {}", attachment.filename, e)).await;

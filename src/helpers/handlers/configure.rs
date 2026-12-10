@@ -404,7 +404,7 @@ async fn install_media(setup: &Setup, attachment: &serenity::all::Attachment, op
     }
     let max = if matches!(step, "WATERMARK" | "LOGO") { 4 * 1024 * 1024 } else { 100 * 1024 * 1024 };
     if attachment.size as usize > max { return Err(CONFIG_MEDIA_INVALID); }
-    let bytes = attachment.download().await.map_err(|_| CONFIG_MEDIA_INVALID)?;
+    let bytes = download_attachment(&attachment).await.map_err(|_| CONFIG_MEDIA_INVALID)?;
     if bytes.len() > max { return Err(CONFIG_MEDIA_INVALID); }
     match step {
         "INTRO" | "OUTRO" => {

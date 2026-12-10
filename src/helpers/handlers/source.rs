@@ -53,7 +53,7 @@ pub async fn handle_source(
     let fg = match Forgejo::new(forgejo_base, api_key) {
         Ok(f) => f,
         Err(e) => {
-            let _ = response_msg.edit(ctx, EditMessage::new()
+            edit_reply(ctx, &mut response_msg, EditMessage::new()
                 .content(format!("Forgejo init failed: {}", e))).await;
             return;
         }
@@ -104,12 +104,11 @@ pub async fn handle_source(
                     false,
                 );
             }
-            let _ = response_msg
-                .edit(ctx, EditMessage::new().content("").embed(embed).components(vec![]))
+            edit_reply(ctx, &mut response_msg, EditMessage::new().content("").embed(embed).components(vec![]))
                 .await;
         }
         Err(e) => {
-            let _ = response_msg.edit(ctx, EditMessage::new()
+            edit_reply(ctx, &mut response_msg, EditMessage::new()
                 .content(format!("Failed to write `{}`: {}", source_path, e))).await;
         }
     }
@@ -132,8 +131,7 @@ async fn resolve_pack_file(
     let listing = match list_source(tx, command, link).await {
         Ok(listing) => listing,
         Err(reason) => {
-            let _ = response_msg
-                .edit(ctx, EditMessage::new().content(format!("Error: {}", reason)))
+            edit_reply(ctx, response_msg, EditMessage::new().content(format!("Error: {}", reason)))
                 .await;
             return None;
         }
@@ -152,16 +150,16 @@ async fn resolve_pack_file(
         );
     // The page buttons are the probe's own: they re-read the list from its stored progress and
     // swap it into whichever embed they were clicked on, keeping the prompt above it.
-    let _ = response_msg
-        .edit(
-            ctx,
-            EditMessage::new().content("").embed(embed).components(probe_page_components(
-                listing.probe_job_id,
-                1,
-                probe_page_count(&listing.text),
-            )),
-        )
-        .await;
+    edit_reply(
+        ctx,
+        response_msg,
+        EditMessage::new().content("").embed(embed).components(probe_page_components(
+            listing.probe_job_id,
+            1,
+            probe_page_count(&listing.text),
+        )),
+    )
+    .await;
 
     let offered = listing.rows.iter().map(|(index, _)| *index).collect();
     let picked = await_pending_pick(
@@ -174,15 +172,15 @@ async fn resolve_pack_file(
     match picked {
         Some(file_index) => Some(Some(ProbeRef { job_id: listing.probe_job_id, file_index })),
         None => {
-            let _ = response_msg
-                .edit(
-                    ctx,
-                    EditMessage::new()
-                        .content(get_message(PICK_TIMEOUT, &lang))
-                        .embeds(vec![])
-                        .components(vec![]),
-                )
-                .await;
+            edit_reply(
+                ctx,
+                response_msg,
+                EditMessage::new()
+                    .content(get_message(PICK_TIMEOUT, &lang))
+                    .embeds(vec![])
+                    .components(vec![]),
+            )
+            .await;
             None
         }
     }

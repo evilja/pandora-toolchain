@@ -17,7 +17,7 @@ pub async fn handle_readmebase(
         }
     };
 
-    let attachment_bytes = match attachment.download().await {
+    let attachment_bytes = match download_attachment(&attachment).await {
         Ok(b) => b,
         Err(e) => {
             command.create_response(ctx, CreateInteractionResponse::Message(

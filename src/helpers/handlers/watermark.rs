@@ -17,7 +17,7 @@ pub async fn handle_touchwatermark(ctx: &Context, command: &serenity::all::Comma
         command_error(ctx, command, "Error: `watermark` must be an ASS file.").await;
         return;
     }
-    let bytes = match attachment.download().await {
+    let bytes = match download_attachment(&attachment).await {
         Ok(bytes) => bytes,
         Err(e) => {
             command_error(ctx, command, format!("Failed to download watermark: {}", e)).await;

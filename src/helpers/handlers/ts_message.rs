@@ -63,7 +63,7 @@ pub async fn handle_ts_message(ctx: &Context, msg: &Message, parts: &[&str]) {
         Err(_) => return,
     };
 
-    let attachment_bytes = match attachment.download().await {
+    let attachment_bytes = match download_attachment(&attachment).await {
         Ok(b) => b,
         Err(e) => {
             let _ = response_msg.edit(ctx, EditMessage::new()

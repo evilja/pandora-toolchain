@@ -61,7 +61,7 @@ pub async fn handle_batch_link(
         command_error(ctx, command, "Error: Subtitle file is required").await;
         return;
     };
-    let archive = match attachment.download().await {
+    let archive = match download_attachment(&attachment).await {
         Ok(bytes) => bytes,
         Err(e) => {
             command_error(ctx, command, format!("Failed to download subtitles: {}", e)).await;

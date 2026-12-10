@@ -43,10 +43,10 @@ pub async fn handle_job(ctx: &Context, command: &serenity::all::CommandInteracti
         None => return,
     };
 
-    let attachment_bytes = match attachment.download().await {
+    let attachment_bytes = match download_attachment(&attachment).await {
         Ok(b) => b,
         Err(e) => {
-            let _ = response_msg.edit(ctx, EditMessage::new()
+            edit_reply(ctx, &mut response_msg, EditMessage::new()
                 .content(format!("Failed to download attachment: {}", e))).await;
             return;
         }
@@ -61,7 +61,7 @@ pub async fn handle_job(ctx: &Context, command: &serenity::all::CommandInteracti
         attachment_bytes.len());
     let job_dir = format!("DB/saved_data/{}", job_id);
     if let Err(e) = tokio::fs::create_dir_all(&job_dir).await {
-        let _ = response_msg.edit(ctx, EditMessage::new()
+        edit_reply(ctx, &mut response_msg, EditMessage::new()
             .content(format!("Failed to create job dir: {}", e))).await;
         return;
     }
@@ -72,7 +72,7 @@ pub async fn handle_job(ctx: &Context, command: &serenity::all::CommandInteracti
     let (source_name, source_bytes) = if attachment_name.ends_with(".zip") {
         let extract_dir = format!("{}/extract", job_dir);
         if let Err(e) = tokio::fs::create_dir_all(&extract_dir).await {
-            let _ = response_msg.edit(ctx, EditMessage::new()
+            edit_reply(ctx, &mut response_msg, EditMessage::new()
                 .content(format!("Failed to create extract dir: {}", e))).await;
             return;
         }
@@ -85,19 +85,19 @@ pub async fn handle_job(ctx: &Context, command: &serenity::all::CommandInteracti
                 match tokio::fs::read(&src).await {
                     Ok(b) => (name, b),
                     Err(e) => {
-                        let _ = response_msg.edit(ctx, EditMessage::new()
+                        edit_reply(ctx, &mut response_msg, EditMessage::new()
                             .content(format!("Failed to read extracted subtitle: {}", e))).await;
                         return;
                     }
                 }
             }
             Ok(None) => {
-                let _ = response_msg.edit(ctx, EditMessage::new()
+                edit_reply(ctx, &mut response_msg, EditMessage::new()
                     .content("Error: zip must contain exactly one subtitle file at the root.")).await;
                 return;
             }
             Err(e) => {
-                let _ = response_msg.edit(ctx, EditMessage::new()
+                edit_reply(ctx, &mut response_msg, EditMessage::new()
                     .content(format!("Zip extraction failed: {}", e))).await;
                 return;
             }
@@ -116,13 +116,13 @@ pub async fn handle_job(ctx: &Context, command: &serenity::all::CommandInteracti
             converted.bytes
         }
         Err(e) => {
-            let _ = response_msg.edit(ctx, EditMessage::new()
+            edit_reply(ctx, &mut response_msg, EditMessage::new()
                 .content(format!("Error: {}", e))).await;
             return;
         }
     };
     if let Err(e) = tokio::fs::write(&input_path, &ass_bytes).await {
-        let _ = response_msg.edit(ctx, EditMessage::new()
+        edit_reply(ctx, &mut response_msg, EditMessage::new()
             .content(format!("Failed to write input: {}", e))).await;
         return;
     }
@@ -133,7 +133,7 @@ pub async fn handle_job(ctx: &Context, command: &serenity::all::CommandInteracti
     let pnass_path = match get_pandora_env().get(PNASS) {
         Some(path) if !path.is_empty() => path.clone(),
         _ => {
-            let _ = response_msg.edit(ctx, EditMessage::new()
+            edit_reply(ctx, &mut response_msg, EditMessage::new()
                 .content("Error: PNASS binary path is not set in DB/config/global/environment/env.pandora.")).await;
             return;
         }
@@ -160,14 +160,14 @@ pub async fn handle_job(ctx: &Context, command: &serenity::all::CommandInteracti
         },
     ).await;
     if !matches!(result, ToolResult::Success) {
-        let _ = response_msg.edit(ctx, EditMessage::new()
+        edit_reply(ctx, &mut response_msg, EditMessage::new()
             .content(format!("Failed to standardise ASS with pnass (warnings so far: {}).", warnings.len()))).await;
         return;
     }
     let output_bytes = match tokio::fs::read(&output_path).await {
         Ok(b) => b,
         Err(e) => {
-            let _ = response_msg.edit(ctx, EditMessage::new()
+            edit_reply(ctx, &mut response_msg, EditMessage::new()
                 .content(format!("Failed to read output: {}", e))).await;
             return;
         }
@@ -192,7 +192,7 @@ pub async fn handle_job(ctx: &Context, command: &serenity::all::CommandInteracti
     let fg = match Forgejo::new(forgejo_base, api_key) {
         Ok(f) => f,
         Err(e) => {
-            let _ = response_msg.edit(ctx, EditMessage::new()
+            edit_reply(ctx, &mut response_msg, EditMessage::new()
                 .content(format!("Forgejo init failed: {}", e))).await;
             return;
         }
@@ -235,7 +235,7 @@ pub async fn handle_job(ctx: &Context, command: &serenity::all::CommandInteracti
             edit_response_embed(ctx, &mut response_msg, embed).await;
         }
         Err(e) => {
-            let _ = response_msg.edit(ctx, EditMessage::new()
+            edit_reply(ctx, &mut response_msg, EditMessage::new()
                 .content(format!("Upload failed: {}", e))).await;
         }
     }

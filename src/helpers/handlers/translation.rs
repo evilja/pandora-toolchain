@@ -198,7 +198,7 @@ pub async fn handle_addtranslationall(
         command_error(ctx, command, "Error: `file` must be a .toml file.").await;
         return;
     }
-    let bytes = match attachment.download().await {
+    let bytes = match download_attachment(&attachment).await {
         Ok(v) => v,
         Err(e) => {
             command_error(ctx, command, format!("Failed to download attachment: {}", e)).await;

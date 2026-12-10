@@ -9,6 +9,74 @@ use pandora_toolchain::pnworker::messages::{
 
 use super::{parse_repo_url, read_channel_meta, read_server_meta, ChannelMeta};
 
+use std::time::Duration;
+
+// How long a connection to Discord may take to open, TLS included, and how long an open one may go
+// without a byte. Serenity builds its REST client with neither, and the production host reaches
+// Discord through a DPI bypass that black-holes a share of new connections without a reset: one
+// such connection left a command awaiting a reply edit or an attachment that would never come,
+// its message frozen at "Working…" with nothing in the log. The read limit resets on every byte,
+// so it bounds a silent connection, not a slow upload.
+const DISCORD_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const DISCORD_READ_TIMEOUT: Duration = Duration::from_secs(60);
+// Black-holed connections are independent of each other, so a fresh attempt usually gets through.
+const DISCORD_ATTEMPTS: usize = 3;
+
+// The REST client the bot's `Http` is built on: serenity's own choice of TLS, plus the timeouts
+// above. A request that times out becomes an error at its call site instead of a hang.
+pub(super) fn discord_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .use_rustls_tls()
+        .connect_timeout(DISCORD_CONNECT_TIMEOUT)
+        .read_timeout(DISCORD_READ_TIMEOUT)
+        .build()
+        .expect("Cannot build the Discord HTTP client")
+}
+
+// `Attachment::download` makes a fresh client with no timeout for every call. This is the same
+// request with the bounds above, retried, so an attachment on a black-holed connection fails with
+// a message after a minute or so instead of holding the command forever.
+pub(super) async fn download_attachment(attachment: &serenity::all::Attachment) -> Result<Vec<u8>, String> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = CLIENT.get_or_init(discord_http_client);
+    let mut last_error = String::new();
+    for attempt in 1..=DISCORD_ATTEMPTS {
+        let result = async {
+            let response = client.get(&attachment.url).send().await?.error_for_status()?;
+            response.bytes().await
+        }.await;
+        match result {
+            Ok(bytes) => return Ok(bytes.to_vec()),
+            Err(error) => {
+                eprintln!(
+                    "[discord] attachment {} download attempt {}/{} failed: {}",
+                    attachment.filename, attempt, DISCORD_ATTEMPTS, error
+                );
+                last_error = error.to_string();
+            }
+        }
+    }
+    Err(last_error)
+}
+
+// Edits a command's own reply, retrying a failure and logging the last one. Every outcome of a
+// command that answers by editing — the result, and each error before it — goes through an edit
+// like this, so a dropped edit is a command that looks like it never finished.
+pub(super) async fn edit_reply(ctx: &Context, message: &mut Message, builder: EditMessage) -> bool {
+    for attempt in 1..=DISCORD_ATTEMPTS {
+        match message.edit(ctx, builder.clone()).await {
+            Ok(()) => return true,
+            Err(error) => {
+                eprintln!(
+                    "[discord] reply edit attempt {}/{} failed for message {} in channel {}: {}",
+                    attempt, DISCORD_ATTEMPTS, message.id, message.channel_id, error
+                );
+            }
+        }
+    }
+    false
+}
+
 pub(super) fn read_credit_option(command: &serenity::all::CommandInteraction, name: &str) -> String {
     option_str(command, name)
         .map(str::trim)
@@ -325,9 +393,7 @@ pub(super) async fn edit_response_embed(
     response: &mut Message,
     embed: CreateEmbed,
 ) {
-    let _ = response
-        .edit(ctx, EditMessage::new().content("").embed(embed))
-        .await;
+    edit_reply(ctx, response, EditMessage::new().content("").embed(embed)).await;
 }
 
 pub(super) async fn attached_repo(

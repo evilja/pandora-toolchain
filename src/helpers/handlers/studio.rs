@@ -155,7 +155,7 @@ pub async fn handle_studio(
                 response.id.get(),
                 ext,
             ));
-            let result = match attachment.download().await {
+            let result = match download_attachment(&attachment).await {
                 Ok(bytes) => match tokio::fs::write(&temp, bytes).await {
                     Ok(()) => store
                         .add_track_from_path(

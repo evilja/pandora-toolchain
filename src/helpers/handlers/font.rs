@@ -30,7 +30,7 @@ pub async fn handle_font(
             font_response(ctx, command, "Error: `file` must be a .zip archive.").await;
             return;
         }
-        match a.download().await {
+        match download_attachment(&a).await {
             Ok(b) => b,
             Err(e) => {
                 font_response(ctx, command, format!("Failed to download attachment: {}", e)).await;

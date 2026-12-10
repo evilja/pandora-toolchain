@@ -69,7 +69,7 @@ async fn handle_addconcat(
     }
 
     addintro_response(ctx, command, "Downloading attachment...").await;
-    let bytes = match attachment.download().await {
+    let bytes = match download_attachment(&attachment).await {
         Ok(b) => b,
         Err(e) => {
             addintro_response(ctx, command, format!("Failed to download attachment: {}", e)).await;

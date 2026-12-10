@@ -6,7 +6,7 @@ pub async fn handle_interaction(
     torrent_url: String,
 ) -> Option<Job> {
     let attachment_bytes = match option_attachment(command, "subtitle") {
-        Some(att) => match att.download().await {
+        Some(att) => match download_attachment(&att).await {
             Ok(b) => b,
             Err(e) => {
                 command_error(ctx, command, format!("Failed to download attachment: {}", e)).await;

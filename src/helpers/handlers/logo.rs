@@ -83,7 +83,7 @@ pub async fn handle_touchlogo(ctx: &Context, command: &serenity::all::CommandInt
                 )).await;
                 return;
             }
-            let bytes = match attachment.download().await {
+            let bytes = match download_attachment(&attachment).await {
                 Ok(bytes) => bytes,
                 Err(e) => {
                     logo_response(ctx, command, format!("Failed to download the image: {}", e)).await;
