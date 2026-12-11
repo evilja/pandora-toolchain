@@ -108,8 +108,9 @@ pub async fn handle_source(
                 .await;
         }
         Err(e) => {
+            eprintln!("[source] writing {} to {} failed: {}", source_path, owner_repo, e);
             edit_reply(ctx, &mut response_msg, EditMessage::new()
-                .content(format!("Failed to write `{}`: {}", source_path, e))).await;
+                .content(fit_message(&format!("Failed to write `{}`: {}", source_path, e)))).await;
         }
     }
 }

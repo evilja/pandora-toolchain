@@ -235,8 +235,9 @@ pub async fn handle_job(ctx: &Context, command: &serenity::all::CommandInteracti
             edit_response_embed(ctx, &mut response_msg, embed).await;
         }
         Err(e) => {
+            eprintln!("[job] id={} upload failed: {}", job_id, e);
             edit_reply(ctx, &mut response_msg, EditMessage::new()
-                .content(format!("Upload failed: {}", e))).await;
+                .content(fit_message(&format!("Upload failed: {}", e)))).await;
         }
     }
 }

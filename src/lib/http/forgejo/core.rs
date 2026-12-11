@@ -82,7 +82,7 @@ impl Forgejo {
         if status.is_success() {
             return Ok(format!("{}/{}/{}", self.host, self.org, name));
         }
-        let text = resp.text().await.unwrap_or_default();
+        let text = body_excerpt(&resp.text().await.unwrap_or_default());
         if status.as_u16() == 409 {
             return Ok(format!("{}/{}/{}", self.host, self.org, name));
         }
@@ -97,7 +97,7 @@ impl Forgejo {
             .map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
             let s = resp.status();
-            let text = resp.text().await.unwrap_or_default();
+            let text = body_excerpt(&resp.text().await.unwrap_or_default());
             return Err(format!("list_contents failed: {} {}", s, text));
         }
         let json: Value = resp.json().await.map_err(|e| e.to_string())?;
@@ -134,7 +134,7 @@ impl Forgejo {
             .map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
             let s = resp.status();
-            let text = resp.text().await.unwrap_or_default();
+            let text = body_excerpt(&resp.text().await.unwrap_or_default());
             return Err(format!("create_file failed ({}): {} {} (POST {})", path, s, text, url));
         }
         Ok(())
@@ -151,7 +151,7 @@ impl Forgejo {
             return Ok(None);
         }
         if !status.is_success() {
-            let text = resp.text().await.unwrap_or_default();
+            let text = body_excerpt(&resp.text().await.unwrap_or_default());
             return Err(format!("get_file_sha failed ({}): {} {} (GET {})", path, status, text, url));
         }
         let body: Value = resp.json().await.map_err(|e| e.to_string())?;
@@ -170,7 +170,7 @@ impl Forgejo {
             return Ok(None);
         }
         if !status.is_success() {
-            let text = resp.text().await.unwrap_or_default();
+            let text = body_excerpt(&resp.text().await.unwrap_or_default());
             return Err(format!("get_file_download_url failed ({}): {} {} (GET {})", path, status, text, url));
         }
         let body: Value = resp.json().await.map_err(|e| e.to_string())?;
@@ -196,7 +196,7 @@ impl Forgejo {
             .map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
             let s = resp.status();
-            let text = resp.text().await.unwrap_or_default();
+            let text = body_excerpt(&resp.text().await.unwrap_or_default());
             return Err(format!("update_file failed ({}): {} {} (PUT {})", path, s, text, url));
         }
         Ok(())
@@ -217,7 +217,7 @@ impl Forgejo {
             .map_err(|e| e.to_string())?;
         let status = resp.status();
         if !status.is_success() {
-            let text = resp.text().await.unwrap_or_default();
+            let text = body_excerpt(&resp.text().await.unwrap_or_default());
             return Err(format!("default_branch failed: {} {} (GET {})", status, text, url));
         }
         let body: Value = resp.json().await.map_err(|e| e.to_string())?;
@@ -239,7 +239,7 @@ impl Forgejo {
             return Ok(None);
         }
         if !status.is_success() {
-            let text = resp.text().await.unwrap_or_default();
+            let text = body_excerpt(&resp.text().await.unwrap_or_default());
             return Err(format!("get_file_content failed ({}): {} {} (GET {})", path, status, text, url));
         }
         let body: Value = resp.json().await.map_err(|e| e.to_string())?;
@@ -282,7 +282,7 @@ impl Forgejo {
             .map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
             let s = resp.status();
-            let text = resp.text().await.unwrap_or_default();
+            let text = body_excerpt(&resp.text().await.unwrap_or_default());
             return Err(format!("delete_file failed ({}): {} {} (DELETE {})", path, s, text, url));
         }
         Ok(())
@@ -306,11 +306,34 @@ impl Forgejo {
             .map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
             let s = resp.status();
-            let text = resp.text().await.unwrap_or_default();
+            let text = body_excerpt(&resp.text().await.unwrap_or_default());
             return Err(format!("delete_repo failed ({}): {} {} (DELETE {})", owner_repo, s, text, url));
         }
         Ok(())
     }
+}
+
+// What of an error response is worth carrying in the error. A JSON answer is short and says what
+// went wrong; a proxy or a block page in front of the host answers with a whole HTML document, and
+// that went verbatim into a Discord message until it passed the 2000-character limit and the edit
+// carrying it was refused — the command then never said anything at all. An HTML page is reduced
+// to its <title>, and anything else to its first few hundred characters on one line.
+const BODY_EXCERPT_CHARS: usize = 300;
+
+fn body_excerpt(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    if let (Some(open), Some(close)) = (lower.find("<title>"), lower.find("</title>")) {
+        if open + 7 <= close {
+            let title = text[open + 7..close].split_whitespace().collect::<Vec<_>>().join(" ");
+            return format!("[HTML page: {}]", title.chars().take(BODY_EXCERPT_CHARS).collect::<String>());
+        }
+    }
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= BODY_EXCERPT_CHARS {
+        return flat;
+    }
+    let cut: String = flat.chars().take(BODY_EXCERPT_CHARS).collect();
+    format!("{}… ({} bytes)", cut, text.len())
 }
 
 fn repo_api_url(provider: GitProvider, host: &str, owner_repo: &str) -> String {
@@ -364,4 +387,20 @@ pub fn base64_encode_bytes(input: &[u8]) -> String {
         out.push('=');
     }
     out
+}
+
+#[cfg(test)]
+mod excerpt_tests {
+    use super::*;
+
+    #[test]
+    fn html_pages_are_reduced_to_their_title_and_long_bodies_are_cut() {
+        let page = "<!DOCTYPE html><html><head><TITLE>\n  502 Bad Gateway\n</TITLE></head><body>".to_string() + &"x".repeat(5000);
+        assert_eq!(body_excerpt(&page), "[HTML page: 502 Bad Gateway]");
+        assert_eq!(body_excerpt("{\"message\":\"token is required\"}"), "{\"message\":\"token is required\"}");
+        let long = "a ".repeat(1000);
+        let cut = body_excerpt(&long);
+        assert!(cut.chars().count() < 340, "{cut}");
+        assert!(cut.ends_with("(2000 bytes)"));
+    }
 }

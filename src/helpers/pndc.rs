@@ -59,6 +59,18 @@ pub(super) async fn download_attachment(attachment: &serenity::all::Attachment) 
     Err(last_error)
 }
 
+// Discord refuses message text past 2000 characters, and serenity refuses it before sending, so an
+// error that quotes something long — a server's response, a path list — would otherwise be an edit
+// that never happens. The full text belongs in the log; the message gets what fits.
+pub(super) fn fit_message(text: &str) -> String {
+    const LIMIT: usize = 1900;
+    if text.chars().count() <= LIMIT {
+        return text.to_string();
+    }
+    let cut: String = text.chars().take(LIMIT).collect();
+    format!("{cut}… (cut; the full text is in the bot's log)")
+}
+
 // Edits a command's own reply, retrying a failure and logging the last one. Every outcome of a
 // command that answers by editing — the result, and each error before it — goes through an edit
 // like this, so a dropped edit is a command that looks like it never finished.
