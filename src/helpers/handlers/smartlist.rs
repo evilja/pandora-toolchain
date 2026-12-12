@@ -57,7 +57,11 @@ pub async fn handle_smartlist(ctx: &Context, command: &serenity::all::CommandInt
 
     let mut messages: Vec<String> = Vec::new();
     for (episode, links) in &latest {
-        let block = format!("{}:\n{}", episode, links.join("\n"));
+        let shown = links
+            .iter()
+            .map(|link| pandora_toolchain::pnworker::messages::display_link(link))
+            .collect::<Vec<_>>();
+        let block = format!("{}:\n{}", episode, shown.join("\n"));
         match messages.last_mut() {
             Some(current) if current.len() + block.len() + 2 <= MESSAGE_LIMIT => {
                 current.push_str("\n\n");

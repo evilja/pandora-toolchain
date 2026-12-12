@@ -94,6 +94,13 @@ function detail(episode) {
   return '';
 }
 
+// Same as messages::display_link in pndc: stored links keep the hosts' `/e/` embed path, which the
+// anime sites need for their players; people are shown the plain `https://<host>/<code>`.
+function displayLink(url) {
+  var m = /^(https?:\/\/[^\/]+)\/e\/([A-Za-z0-9]+)$/.exec(String(url).trim());
+  return m ? m[1] + '/' + m[2] : url;
+}
+
 function links(episode) {
   var out = [];
   var p = episode.progress;
@@ -108,7 +115,7 @@ function links(episode) {
       if (typeof value === 'string' && /^https?:\/\//.test(value)) out.push(value);
     });
   }
-  return out;
+  return out.map(displayLink);
 }
 
 function escapeHtml(text) {

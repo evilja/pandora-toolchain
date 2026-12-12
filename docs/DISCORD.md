@@ -122,6 +122,8 @@ Pandora needs **View Channel, Send Messages, Embed Links, Add Reactions** and **
 
 Torrent classification, duplicate handling, and cache behavior are covered in [WORKER.md](WORKER.md).
 
+<a id="shown-host-links"></a>**Shown host links.** Byse, LuluStream and Voe are stored as their embed URLs, `https://<host>/e/<code>`, because that is what AnimeciX, OpenAnime and Anizm put in their iframe players and the publishing commands read the stored value. What people are shown drops the `/e/` — `https://voe.sx/<code>` — in the job message's upload progress and finished links (`UPLOAD_PROG`/`UPLOAD_DONE`, so `/distribute` too), `/smartlist`, and the web console's job and batch pages (`messages::display_link`, mirrored by `displayLink` in `web/index.html` and `web/batch.html`). Only a path of exactly `/e/<alphanumeric code>` is rewritten, on any host since Byse's player domain rotates; Drive and HLS links are untouched. The job DB, the HTTP API's JSON and everything published keep `/e/`.
+
 Worker jobs use localized embeds whose title reflects the real job type (Encode, Probe, Backup, Preview, Studio, and so on). Status appears once in the status field; the details field only carries metrics, links, warnings, or actionable context. Encode presets are intentionally omitted. The old Job ID field is now `Provider: ミシャピー`; IDs stay internal and are not rendered anywhere on Discord. The source field never renders blank, and Nyaa download endpoints are displayed as their corresponding `/view/<id>` page while the worker continues fetching the canonical `.torrent` endpoint internally. pnass's over-50-character warnings appear only when the guild's snapshotted WrapStyle is `2`; `dont_touch`, `0`, `1`, and `3` suppress those warnings while keeping unrelated encode diagnostics visible.
 
 ## Subtitle formats
@@ -178,6 +180,7 @@ be handed its own catalogue without anyone reading back through the encode messa
 - Each episode prints as `<episode>:` followed by one line per host — `drive`, `byse`,
   `lulustream`, `voe`, `hls`, in that order, skipping any the row does not carry. A Drive link the
   cleanup has since redacted reads back as null and is skipped with it.
+  Host links are printed without their `/e/` embed path (see [Shown host links](#shown-host-links)).
 - Output is public plain text, not an embed, split across as many messages as the 2000-character
   limit needs: the first is the interaction response, the rest are followups.
 

@@ -501,6 +501,10 @@ pub fn format_payload(payload: &MessagePayload, lang: &str) -> String {
                     );
                 }
             }
+            if *id == UPLOAD_PROG {
+                let shown = args.iter().map(|arg| display_link(arg)).collect::<Vec<_>>();
+                return format_message(id, lang, &shown);
+            }
             format_message(id, lang, args)
         }
     }
@@ -512,6 +516,7 @@ fn format_completed_upload(args: &[String], lang: &str) -> String {
         .take(5)
         .map(|value| value.trim())
         .filter(|value| value.starts_with("http://") || value.starts_with("https://"))
+        .map(display_link)
         .collect::<Vec<_>>()
         .join("\n");
     if links.is_empty() {
@@ -519,6 +524,32 @@ fn format_completed_upload(args: &[String], lang: &str) -> String {
     } else {
         links
     }
+}
+
+// The link a person is shown for an uploaded file. Byse, LuluStream and Voe are stored as their
+// embed URLs (`https://voe.sx/e/<code>`) because that is what AnimeciX, OpenAnime and Anizm put in
+// their iframe players, and the publishers read the stored value — so it stays as it is, and only
+// what Discord, `/smartlist` and the web console show drops the `/e/`. Any `https://<host>/e/<code>`
+// qualifies, because Byse's player domain rotates; nothing else Pandora hands out (Drive, HLS)
+// has that shape, and anything else is returned unchanged.
+pub fn display_link(link: &str) -> String {
+    let trimmed = link.trim();
+    for scheme in ["https://", "http://"] {
+        let Some(rest) = trimmed.strip_prefix(scheme) else {
+            continue;
+        };
+        let Some((host, path)) = rest.split_once('/') else {
+            break;
+        };
+        let Some(code) = path.strip_prefix("e/") else {
+            break;
+        };
+        if !host.is_empty() && !code.is_empty() && code.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return format!("{}{}/{}", scheme, host, code);
+        }
+        break;
+    }
+    link.to_string()
 }
 
 fn substitute(template: &str, args: &[String]) -> String {
@@ -937,6 +968,35 @@ pub const CONFIG_GITHUB_MISSING: &str = "CONFIG_GITHUB_MISSING";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Stored and published links keep the embed path; only what people are shown drops it.
+    #[test]
+    fn display_link_drops_the_embed_path_only() {
+        assert_eq!(display_link("https://voe.sx/e/abc123"), "https://voe.sx/abc123");
+        assert_eq!(display_link("https://luluvdo.com/e/yzip3nvuot20"), "https://luluvdo.com/yzip3nvuot20");
+        assert_eq!(display_link("https://moved.example/e/abc"), "https://moved.example/abc");
+        for unchanged in [
+            "https://drive.google.com/file/d/abc/view",
+            "https://lumiere.example/hls/a_b_1080p.m3u8",
+            "https://voe.sx/abc123",
+            "https://voe.sx/e/",
+            "https://voe.sx/e/abc/extra",
+            "Voe Bekleniyor",
+        ] {
+            assert_eq!(display_link(unchanged), unchanged);
+        }
+        let shown = format_payload(
+            &MessagePayload::Progress(UPLOAD_DONE, vec![
+                "https://drive.google.com/file/d/abc/view".into(),
+                "https://byse.sx/e/byse".into(),
+                "https://luluvdo.com/e/lulu".into(),
+                "https://voe.sx/e/voe".into(),
+                String::new(),
+            ]),
+            "en",
+        );
+        assert_eq!(shown, "https://drive.google.com/file/d/abc/view\nhttps://byse.sx/byse\nhttps://luluvdo.com/lulu\nhttps://voe.sx/voe");
+    }
     use crate::lib::p2p::nyaaise::TorrentType;
     use crate::pnworker::core::{Concat, Preset};
     use crate::pnworker::frontend::Frontend;
@@ -1108,7 +1168,7 @@ mod tests {
         );
         assert_eq!(
             format_payload(&payload, "en"),
-            "https://drive.example/file\nhttps://lulu.example/e/file",
+            "https://drive.example/file\nhttps://lulu.example/file",
         );
     }
 
