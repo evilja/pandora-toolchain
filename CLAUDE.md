@@ -46,7 +46,7 @@ cargo test --lib                   # ~275 unit tests, seconds to run
 cargo test --lib <filter>          # single test or module, e.g. nyaaise::tests
 cargo test -p kagami-trace         # the sub-crate's own tests
 cargo test -p caramel-kernel       # Caramel Analysis' feature/model crate
-./start.sh                         # clean + build + run pndc in a restart loop
+./start.sh                         # build (incremental) + run pndc in a restart loop; a failed build retries instead of running the old binary
 ```
 
 No formatter or clippy config is enforced; match surrounding style. Tests are `#[cfg(test)] mod tests` blocks inline across `src/lib/**`, `src/pnworker/**`, and `src/lumiere-broker/**`.

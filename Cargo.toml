@@ -50,3 +50,15 @@ libc = "0.2"
 # too. The rest of Pandora is not.
 [profile.dev.package.caramel-kernel]
 opt-level = 3
+
+# Every binary links the whole library and its dependencies; with full debug info that link alone
+# took 4-5 s even for the 15-line pnprotocol. Line tables keep file:line in panics and backtraces,
+# which is what Pandora's logs use, and drop the variable info only a debugger would read.
+[profile.dev]
+debug = "line-tables-only"
+
+# The Docker build keeps target/ in a cache mount, but release builds are not incremental by
+# default, so every deploy recompiled all of Pandora from scratch. Only this crate is made
+# incremental: caramel-kernel and pnx264 do the per-frame work and keep their full optimisation.
+[profile.release.package.pandora-toolchain]
+incremental = true
