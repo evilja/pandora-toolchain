@@ -67,6 +67,7 @@ pub async fn handle_smartcode(
                     result.source_path.clone(),
                     result.link.clone(),
                     job.job_id,
+                    "Smartcode source file",
                 ));
             }
         }
@@ -91,12 +92,15 @@ pub async fn handle_smartcode(
 //
 // The wait ends by itself: the worker drops its end when the torrent turns out to hold one video,
 // when nobody answers, and when the job is cancelled.
-fn remember_picked_file(
+//
+// `/episode-file` answers the same question about the same file, so it records its answer here too.
+pub(super) fn remember_picked_file(
     fg: Forgejo,
     owner_repo: String,
     source_path: String,
     link: String,
     job_id: u64,
+    commit_message: &'static str,
 ) -> tokio::sync::mpsc::UnboundedSender<u64> {
     let (answer, mut answered) = tokio::sync::mpsc::unbounded_channel::<u64>();
     tokio::spawn(async move {
@@ -108,7 +112,7 @@ fn remember_picked_file(
             Some(ProbeRef { job_id, file_index }),
         );
         match fg
-            .upsert_file(&owner_repo, &source_path, &base64_encode(&content), "Smartcode source file")
+            .upsert_file(&owner_repo, &source_path, &base64_encode(&content), commit_message)
             .await
         {
             Ok(()) => println!("[smartcode] remembered file #{} in {}/{}", file_index, owner_repo, source_path),

@@ -785,6 +785,7 @@ const DEFAULT_COMMAND_RANKS: &[(&str, u8)] = &[
     ("caramel-analysis", 0),
     ("caramel-analysis-encode", 4),
     ("backup", 0),
+    ("episode-file", 0),
     ("distribute", 0),
     ("backupall", 0),
     ("smartcode", 0),
@@ -1055,6 +1056,13 @@ fn help_catalog() -> &'static [HelpCommand] {
             details: "Downloads a torrent, magnet, Google Drive or direct source and uploads it to Drive untouched. When the torrent holds more than one video, its file list is shown first and you pick one by sending its index as a plain number in the channel, exactly as `/encode do` asks; `/backupall` takes the whole pack.",
         },
         HelpCommand {
+            section: "repo",
+            name: "episode-file",
+            summary: "Back up an attached episode's source file to Drive and link it.",
+            usage: "/episode-file episode:<n>",
+            details: "`/backup` for an attached episode: the link is read from the episode's SOURCE.md instead of typed, then the file is downloaded and uploaded to Drive untouched, and the finished message carries its Drive link. When SOURCE.md names a pack, the file `/source` recorded is used; with none recorded the pack's file list is shown and you pick one by sending its index in the channel, and that choice is saved to SOURCE.md so neither this command nor `/smartcode do` asks again.",
+        },
+        HelpCommand {
             section: "encode",
             name: "distribute",
             summary: "Download a source and upload it unchanged to all four hosts.",
@@ -1164,7 +1172,7 @@ fn help_catalog() -> &'static [HelpCommand] {
             name: "watch",
             summary: "Watch a release feed and set each new episode's source automatically.",
             usage: "/watch feed:<nyaa search|nyaa link|rss link> | /watch | /watch stop:true",
-            details: "Requires an attached anime repo. Reads the feed, shows which episode each release would become, and waits for you to confirm the numbering. If a group numbers the whole franchise straight through (release 64 is this season's episode 1), the bot guesses that from MyAnimeList and you fix it by picking episode 1 from a list. Once confirmed it checks every 10 minutes and writes SOURCE.md for each new episode that has none, posting a line in the channel. A release that fits no episode, or a v2 of an episode that already has a source, is asked about with buttons. In a watching channel, /smartcode, /merge, /release, /source, /get and /job also accept the release number as the episode when it can only be one. `/watch` alone shows the watch; `stop:true` ends it.",
+            details: "Requires an attached anime repo. Reads the feed, shows which episode each release would become, and waits for you to confirm the numbering. If a group numbers the whole franchise straight through (release 64 is this season's episode 1), the bot guesses that from MyAnimeList and you fix it by picking episode 1 from a list. Once confirmed it checks every 10 minutes and writes SOURCE.md for each new episode that has none, posting a line in the channel. A release that fits no episode, or a v2 of an episode that already has a source, is asked about with buttons. In a watching channel, /smartcode, /merge, /release, /source, /get, /job and /episode-file also accept the release number as the episode when it can only be one. `/watch` alone shows the watch; `stop:true` ends it.",
         },
         HelpCommand {
             section: "repo",
@@ -2504,6 +2512,11 @@ impl EventHandler for Handler {
                         self.tx.send(JobClass::Job(job)).await.unwrap();
                     }
                 }
+                "episode-file" => {
+                    if let Some(job) = handle_episode_file(&ctx, &command).await {
+                        self.tx.send(JobClass::Job(job)).await.unwrap();
+                    }
+                }
                 "distribute" => {
                     let link = match required_trimmed_option(&ctx, &command, "link", "Source link").await {
                         Some(link) => link,
@@ -3136,6 +3149,13 @@ impl EventHandler for Handler {
                 )
                 .add_option(keep_option.clone())
                 .add_option(keyword_option.clone()),
+            CreateCommand::new("episode-file")
+                .description("Back up an attached episode's source file to Drive and get its link")
+                .add_option(
+                    CreateCommandOption::new(CommandOptionType::Integer, "episode", "Episode number (1-based)")
+                        .required(true)
+                        .min_int_value(1)
+                ),
             CreateCommand::new("distribute")
                 .description("Download a video unchanged and upload it to Drive, Byse, LuluStream and Voe")
                 .add_option(

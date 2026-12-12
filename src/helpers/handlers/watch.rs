@@ -18,7 +18,7 @@ const PREVIEW_ROWS: usize = 8;
 const SELECT_LIMIT: usize = 25;
 // The commands whose `episode` may be typed as a release number (see `translate_release_episode`).
 // The publish commands are left out on purpose: they speak each site's own numbering.
-const RELEASE_EPISODE_COMMANDS: &[&str] = &["smartcode", "merge", "release", "source", "get", "job"];
+const RELEASE_EPISODE_COMMANDS: &[&str] = &["smartcode", "merge", "release", "source", "get", "job", "episode-file"];
 
 // One lock for every watch. A check reads the file, talks to the feed and the repo, and writes the
 // file back; a button pressed meanwhile must not have its change overwritten by that write, and a

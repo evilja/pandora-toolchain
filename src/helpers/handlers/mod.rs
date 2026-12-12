@@ -6,6 +6,7 @@ mod listing;
 mod subs;
 mod caramel;
 mod backup;
+mod episode_file;
 mod distribute;
 mod smartcode;
 mod cfont;
@@ -73,8 +74,10 @@ use self::batch::probe_rows;
 pub use self::subs::handle_subs;
 pub use self::caramel::handle_caramel;
 pub use self::backup::handle_backup;
+pub use self::episode_file::handle_episode_file;
 pub use self::distribute::handle_distribute;
 pub use self::smartcode::{handle_smartcode, handle_smartcode_preview};
+use self::smartcode::remember_picked_file;
 pub use self::cfont::{handle_cfont, handle_cfont_autocomplete, refresh_font_name_choices, resolve_preview_watermark_font_path, warm_font_name_cache};
 pub use self::merge::handle_merge;
 pub use self::release::handle_release;
@@ -390,6 +393,31 @@ struct SmartMergeResult {
     warnings: Vec<String>,
 }
 
+// The source an episode is encoded from, read out of its `{pad2(episode)}/SOURCE.md` in the
+// attached repo: the link, and the file of a pack `/source` recorded beside it. `/smartcode` falls
+// back to it when no `link` is given and `/episode-file` has nothing else to go on. The error is
+// the sentence shown to the person, since every caller only reports it; a missing file is
+// `Ok(None)`, because what to do about it is each command's own advice.
+async fn read_episode_source(
+    fg: &Forgejo,
+    owner_repo: &str,
+    episode: u32,
+) -> Result<Option<pandora_toolchain::lib::source_doc::SourceDoc>, String> {
+    let source_md_path = format!("{}/SOURCE.md", pad2(episode));
+    let b64 = match fg.get_file_content(owner_repo, &source_md_path).await {
+        Ok(Some((b, _))) => b,
+        Ok(None) => return Ok(None),
+        Err(e) => return Err(format!("Failed to fetch `{}`: {}", source_md_path, e)),
+    };
+    let bytes = base64_decode_bytes(&b64)
+        .map_err(|e| format!("Failed to decode `{}` base64: {}", source_md_path, e))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|e| format!("`{}` is not valid UTF-8: {}", source_md_path, e))?;
+    pandora_toolchain::lib::source_doc::parse(&text)
+        .map(Some)
+        .ok_or_else(|| format!("`{}` does not contain a parseable source link.", source_md_path))
+}
+
 const ASS_ZIP_THRESHOLD_BYTES: usize = 1_500_000;
 
 async fn smartcode_merge_upload(
@@ -448,47 +476,19 @@ async fn smartcode_merge_upload(
 
     let (link, probe, source_from_argument) = match link_opt.as_ref() {
         Some(link) => (link.clone(), None, true),
-        None => {
-            let source_md_path = format!("{}/SOURCE.md", folder);
-            let b64 = match fg.get_file_content(&owner_repo, &source_md_path).await {
-                Ok(Some((b, _))) => b,
-                Ok(None) => {
-                    let _ = response_msg.edit(ctx, EditMessage::new()
-                        .content(format!("`link` was not provided and no `{}` exists in the repo to read it from.",
-                            source_md_path))).await;
-                    return None;
-                }
-                Err(e) => {
-                    let _ = response_msg.edit(ctx, EditMessage::new()
-                        .content(format!("Failed to fetch `{}`: {}", source_md_path, e))).await;
-                    return None;
-                }
-            };
-            let bytes = match base64_decode_bytes(&b64) {
-                Ok(b) => b,
-                Err(e) => {
-                    let _ = response_msg.edit(ctx, EditMessage::new()
-                        .content(format!("Failed to decode `{}` base64: {}", source_md_path, e))).await;
-                    return None;
-                }
-            };
-            let text = match String::from_utf8(bytes) {
-                Ok(t) => t,
-                Err(e) => {
-                    let _ = response_msg.edit(ctx, EditMessage::new()
-                        .content(format!("`{}` is not valid UTF-8: {}", source_md_path, e))).await;
-                    return None;
-                }
-            };
-            match pandora_toolchain::lib::source_doc::parse(&text) {
-                Some(doc) => (doc.link, doc.probe, false),
-                None => {
-                    let _ = response_msg.edit(ctx, EditMessage::new()
-                        .content(format!("`{}` does not contain a parseable source link.", source_md_path))).await;
-                    return None;
-                }
+        None => match read_episode_source(&fg, &owner_repo, episode).await {
+            Ok(Some(doc)) => (doc.link, doc.probe, false),
+            Ok(None) => {
+                let _ = response_msg.edit(ctx, EditMessage::new()
+                    .content(format!("`link` was not provided and no `{}/SOURCE.md` exists in the repo to read it from.",
+                        folder))).await;
+                return None;
             }
-        }
+            Err(reason) => {
+                let _ = response_msg.edit(ctx, EditMessage::new().content(reason)).await;
+                return None;
+            }
+        },
     };
 
     let pnass_path = match get_pandora_env().get(PNASS) {
