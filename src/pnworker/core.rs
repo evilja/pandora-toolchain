@@ -905,8 +905,7 @@ async fn queue_probe_job(
 // A job built from a probe adopts the .torrent the probe already fetched instead of downloading it
 // again: the file index the caller picked is an index into that exact metainfo, so refetching risks
 // selecting against a different one. Returns whether the copy landed — what a miss means is the
-// caller's to decide, since most can still fall back to refetching from the link and a backup,
-// whose link is not necessarily still a torrent, cannot.
+// caller's to decide: most fall back to refetching from the link (see `can_refetch_probed_source`).
 // The `.torrent` this job would download from, if it is a file on this machine rather than a link.
 // A job that has one can be leased even with an empty source link, because the bytes travel with it.
 pub(crate) async fn read_job_torrent_file(job: &Job) -> Option<Vec<u8>> {
@@ -934,6 +933,15 @@ pub(crate) async fn read_job_torrent_file(job: &Job) -> Option<Vec<u8>> {
         }
     }
     None
+}
+
+// Whether a job whose probe's `.torrent` is gone can fetch it again from its own link. Only a
+// torrent link or a magnet names the metainfo the probe listed; a Drive or direct link was never
+// probed, and an empty link (an API backup named only by its probe) has nothing to fetch. A probe
+// is cleaned up with its work directory, so a pick `/source` recorded in `SOURCE.md` outlives it
+// within hours — `/episode-file` and `/smartcode` read those picks long after.
+fn can_refetch_probed_source(torrent: &TorrentType) -> bool {
+    matches!(torrent, TorrentType::Link(_) | TorrentType::Magnet(_)) && !torrent.get().trim().is_empty()
 }
 
 fn probe_work_dir(probe_id: u64) -> PathBuf {
@@ -1102,7 +1110,7 @@ async fn queue_backup_job(
         return true;
     }
     if let Some(probe_id) = job.probe_job_id {
-        if !adopt_probe_torrent(job, probe_id).await {
+        if !adopt_probe_torrent(job, probe_id).await && !can_refetch_probed_source(&job.torrent) {
             decline_job_setup(job, "probe torrent data is no longer available").await;
             return true;
         }
@@ -5461,6 +5469,18 @@ HashMap::from([
 mod tests {
     use super::*;
     use crate::lib::p2p::nyaaise::TorrentType;
+
+    // A backup picked out of a pack outlives the probe that listed it once the pick is recorded in
+    // `SOURCE.md`; refusing it then meant `/episode-file` failed on every episode set more than a
+    // few hours earlier, while the same pick encoded fine through `/smartcode`.
+    #[test]
+    fn probed_backup_refetches_only_a_torrent_source() {
+        assert!(can_refetch_probed_source(&TorrentType::Link("https://nyaa.si/download/1369287.torrent".into())));
+        assert!(can_refetch_probed_source(&TorrentType::Magnet("magnet:?xt=urn:btih:abc".into())));
+        assert!(!can_refetch_probed_source(&TorrentType::Link("  ".into())));
+        assert!(!can_refetch_probed_source(&TorrentType::GDrive("https://drive.google.com/file/d/x".into())));
+        assert!(!can_refetch_probed_source(&TorrentType::Direct("https://example.com/a.mkv".into())));
+    }
 
     // The download worker's speculation used to be chosen by matching on the `Preset` variant,
     // which meant a preset file could not reach it: an operator who turned encoding-ahead on for
