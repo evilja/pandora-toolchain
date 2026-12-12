@@ -27,6 +27,7 @@ pub const ANIMECIX_EMAIL: &str = "animecix_email";
 pub const ANIMECIX_PASSWORD: &str = "animecix_password";
 pub const OPENANIME_EMAIL: &str = "openanime_email";
 pub const OPENANIME_PASSWORD: &str = "openanime_password";
+pub const OPENANIME_USER_AGENT: &str = "openanime_user_agent";
 pub const ANIZM_EMAIL: &str = "anizm_email";
 pub const ANIZM_PASSWORD: &str = "anizm_password";
 pub const AKIRA_API: &str = "akira_api";

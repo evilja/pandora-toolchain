@@ -308,6 +308,7 @@ pub async fn serve(tx: Sender<JobClass>, port: u16) -> Result<(), Box<dyn std::e
         .route("/acix/tmdb", post(acix_tmdb))
         .route("/acix/translators", get(acix_translators))
         .route("/acix/publish", post(acix_publish))
+        .route("/openanime/settings", get(super::openanime::get_settings).post(super::openanime::set_settings))
         .route(
             "/trace",
             post(super::trace::run_trace)

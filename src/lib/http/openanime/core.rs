@@ -1,10 +1,10 @@
-use capella::openanime::{Fansub, OpenAnimeClient};
+use capella::openanime::{Fansub, OpenAnimeClient, OpenAnimeClientBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::Mutex;
 
 use crate::lib::env::core::get_pandora_env;
-use crate::lib::env::standard::{OPENANIME_EMAIL, OPENANIME_PASSWORD};
+use crate::lib::env::standard::{OPENANIME_EMAIL, OPENANIME_PASSWORD, OPENANIME_USER_AGENT};
 use crate::lib::http::directory::{self, MemoryCache};
 
 pub use capella::openanime::{
@@ -13,6 +13,37 @@ pub use capella::openanime::{
 };
 
 const DIRECTORY_SITE: &str = "openanime";
+
+// The name every OpenAnime request goes out under unless `openanime_user_agent` says otherwise:
+// the client and the capella build it runs, so OpenAnime's owner can recognise and allow it.
+pub const DEFAULT_USER_AGENT: &str = "capella-kawari-caramel/0d52b4";
+
+// Read on every client build, so a change in env.pandora (or through the API) applies to the next
+// request without a restart.
+pub fn user_agent() -> String {
+    get_pandora_env()
+        .get(OPENANIME_USER_AGENT)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| DEFAULT_USER_AGENT.to_string())
+}
+
+// A User-Agent must fit in one HTTP header line; checked before it is stored so a bad value
+// cannot break every later OpenAnime call.
+pub fn validate_user_agent(value: &str) -> Result<(), String> {
+    let value = value.trim();
+    if value.len() > 256 {
+        return Err("user_agent must be at most 256 characters".to_string());
+    }
+    if value.chars().any(|c| !(' '..='~').contains(&c)) {
+        return Err("user_agent may only contain printable ASCII".to_string());
+    }
+    Ok(())
+}
+
+fn client_builder() -> OpenAnimeClientBuilder {
+    OpenAnimeClient::builder().user_agent(user_agent())
+}
 
 static FANSUB_CACHE: MemoryCache<Vec<FansubChoice>> = Mutex::const_new(None);
 
@@ -72,7 +103,7 @@ impl OpenAnime {
                 OPENANIME_PASSWORD
             ));
         }
-        let client = OpenAnimeClient::with_credentials(email, password).map_err(stringify)?;
+        let client = client_builder().credentials(email, password).build().map_err(stringify)?;
         Ok(Self { client })
     }
 
@@ -88,7 +119,7 @@ impl OpenAnime {
     // on — the publishing credentials. Only publishing needs `from_env`.
     pub fn catalog() -> Result<Self, String> {
         Ok(Self {
-            client: OpenAnimeClient::new().map_err(stringify)?,
+            client: client_builder().build().map_err(stringify)?,
         })
     }
 
@@ -219,6 +250,14 @@ fn stringify(error: OpenAnimeError) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn user_agent_validation_rejects_header_breaking_values() {
+        assert!(super::validate_user_agent("capella-kawari-caramel/0d52b4").is_ok());
+        assert!(super::validate_user_agent("bad\nagent").is_err());
+        assert!(super::validate_user_agent("ağent").is_err());
+        assert!(super::validate_user_agent(&"x".repeat(257)).is_err());
+    }
+
     use super::{anime_titles, fansub_choices, search_title, tmdb_reference, FansubChoice};
     use capella::openanime::{Anime, AnimeSearchResult, Fansub};
     use serde_json::json;

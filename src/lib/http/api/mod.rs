@@ -7,5 +7,6 @@ mod caramel;
 mod token;
 mod workers;
 mod link;
+mod openanime;
 pub mod trace;
 pub use core::serve;
