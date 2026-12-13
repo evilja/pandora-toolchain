@@ -456,7 +456,7 @@ dependencies = [
 [[package]]
 name = "capella"
 version = "0.1.0"
-source = "git+https://github.com/evilja/capella#ea4f69cc1379146b6eb7aaef0259c412ce14dd1a"
+source = "git+https://github.com/evilja/capella#6f3173ee39689382349a34d55fccbd07ee8d89d5"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
