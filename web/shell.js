@@ -167,7 +167,9 @@
     var live = 0;
     if (progress && typeof progress === "object" && slot >= 0) {
       var t = progress.type;
-      if ((slot === 1 && (t === "download" || t === "probe")) ||
+      // Muxing comes after the last frame: the encode slot is full while it runs.
+      if (slot === 2 && t === "mux") live = 1;
+      else if ((slot === 1 && (t === "download" || t === "probe")) ||
           (slot === 2 && t === "encode") ||
           (slot === 3 && (t === "upload" || t === "upload_all"))) live = pct(progress.percent) / 100;
       else if (slot === 0) live = 0;

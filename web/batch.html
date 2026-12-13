@@ -84,6 +84,7 @@ function detail(episode) {
   var p = episode.progress;
   if (!p) return '';
   if (p.type === 'encode' && p.percent != null) return p.percent + '% encoded';
+  if (p.type === 'mux') return 'muxing';
   if (p.type === 'download' && p.percent != null) return p.percent + '% downloaded';
   if (p.type === 'download' && p.waiting) return 'waiting on a cached input';
   if (p.type === 'forward') return 'shared with job #' + p.parent_job_id;

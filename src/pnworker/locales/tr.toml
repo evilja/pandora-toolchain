@@ -62,6 +62,14 @@ args = 0
 text = "İntro geçişi `2/2`\nKare `{} / {}` • `{} FPS` • `{} kbit/s`"
 args = 4
 
+[ENCODE_AUDIO_PROG]
+text = "Mux'lanıyor • ses parçası\nSes `{} / {}`"
+args = 2
+
+[ENCODE_MUX_PROG]
+text = "Mux'lanıyor • video + ses\nKare `{} / {}`"
+args = 2
+
 [QUEUE_POSITION]
 text = "Sıra `#{}` • tahmini bekleme `{}`"
 args = 2

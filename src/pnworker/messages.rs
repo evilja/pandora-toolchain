@@ -125,6 +125,10 @@ pub const BATCH_CANCELLED: &str = "BATCH_CANCELLED";
 pub const BATCH_MISMATCH: &str = "BATCH_MISMATCH";
 pub const ENCODE_PROG: &str = "ENCODE_PROG";
 pub const ENCODE_CONCAT_PROG: &str = "ENCODE_CONCAT_PROG";
+// An adopted AOT's video is done and pnmpeg is taking the source audio: `[done, total]` as `m:ss`.
+pub const ENCODE_AUDIO_PROG: &str = "ENCODE_AUDIO_PROG";
+// ...and then muxing that audio beside the video: `[frame, total]`.
+pub const ENCODE_MUX_PROG: &str = "ENCODE_MUX_PROG";
 pub const ENCODE_START: &str = "ENCODE_START";
 pub const ENCODE_WARNING: &str = "ENCODE_WARNING";
 pub const SERVER_EFFECTS_FAIL: &str = "SERVER_EFFECTS_FAIL";

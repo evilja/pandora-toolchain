@@ -6,7 +6,7 @@ use crate::lib::env::core::get_pandora_env;
 use crate::lib::env::standard::{PNASS, PNMPEG};
 use crate::lib::mpeg::probe::ffprobe_video_height;
 use crate::lib::protocol::core::Protocol;
-use crate::pnworker::messages::{ENCODE_CONCAT_PROG, ENCODE_DONE, ENCODE_FAIL, ENCODE_PROG, ENCODE_START, ENCODE_WARNING, JOB_CANCELLED, MessagePayload, SERVER_EFFECTS_FAIL};
+use crate::pnworker::messages::{ENCODE_AUDIO_PROG, ENCODE_CONCAT_PROG, ENCODE_DONE, ENCODE_MUX_PROG, ENCODE_FAIL, ENCODE_PROG, ENCODE_START, ENCODE_WARNING, JOB_CANCELLED, MessagePayload, SERVER_EFFECTS_FAIL};
 use crate::pnworker::util::{OUTPUT_RESOLUTION_FILE, ToolResult, job_cancelled, run_tool};
 use crate::pnworker::tools::{PNMPEG_CONCAT, PNMPEG_ENCODE, PNMPEG_JOIN, PNMPEG_JOIN_ASS, PNMPEG_STUDIO};
 use tokio::fs::rename;
@@ -315,6 +315,18 @@ pub async fn pn_encdeworker(mut rx: Receiver<WorkerMsg>, tx: Sender<CommData>, p
                                 totlframe.to_string(),
                                 fps.to_string(),
                                 bitrate.to_string(),
+                            ]), None)).ok();
+                        }
+                        // The audio pass and mux an adopted AOT runs once its video is done.
+                        6 => {
+                            let payload = data.get(1).and_then(|v| v.as_multi())?;
+                            let step  = payload.get(0).and_then(|v| v.as_str()).unwrap_or("");
+                            let done  = payload.get(1).and_then(|v| v.as_str()).unwrap_or("0");
+                            let total = payload.get(2).and_then(|v| v.as_str()).unwrap_or("0");
+                            let id = if step == "audio" { ENCODE_AUDIO_PROG } else { ENCODE_MUX_PROG };
+                            tx.try_send((job_id, MessagePayload::Progress(id, vec![
+                                done.to_string(),
+                                total.to_string(),
                             ]), None)).ok();
                         }
                         1 => return Some(ToolResult::Success),

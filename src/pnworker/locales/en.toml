@@ -62,6 +62,14 @@ args = 0
 text = "Intro pass `2/2`\nFrames `{} / {}` • `{} FPS` • `{} kbit/s`"
 args = 4
 
+[ENCODE_AUDIO_PROG]
+text = "Muxing • audio track\nAudio `{} / {}`"
+args = 2
+
+[ENCODE_MUX_PROG]
+text = "Muxing • video + audio\nFrames `{} / {}`"
+args = 2
+
 [QUEUE_POSITION]
 text = "Queue position `#{}` • estimated wait `{}`"
 args = 2

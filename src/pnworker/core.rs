@@ -31,7 +31,7 @@ use crate::pnworker::keep::{
 use crate::pnworker::lifecycle::{cleanup_job, render};
 use crate::pnworker::studio::{cleanup_expired_studios, cleanup_studios_startup};
 use crate::pnworker::messages::{
-    ENCODE_CONCAT_PROG, ENCODE_PROG, ENCODE_STALLED, ENCODE_WARNING, GITQUERY_BLOCKED, JOB_SETUP_FAIL,
+    ENCODE_AUDIO_PROG, ENCODE_CONCAT_PROG, ENCODE_MUX_PROG, ENCODE_PROG, ENCODE_STALLED, ENCODE_WARNING, GITQUERY_BLOCKED, JOB_SETUP_FAIL,
     MessagePayload, QUEUE_TOO_LONG, QUEUED, TORRENT_DUPLICATE_WAIT, TORRENT_FILE_DONE, UPLOAD_DONE,
     UPLOAD_PROG, WORKER_ASSIGN,
 };
@@ -3333,6 +3333,10 @@ async fn do_worker_message_things(
                 queue[pos].encode_frame = args.get(1).and_then(|s| s.parse().ok());
                 queue[pos].encode_total = args.get(2).and_then(|s| s.parse().ok());
                 queue[pos].encode_fps = args.get(3).and_then(|s| s.parse().ok());
+                queue[pos].encode_last_frame_at = Some(unix_now());
+            }
+            // Not frames of the encode, but the encode is moving: keep the stall clock from running.
+            if *id == ENCODE_AUDIO_PROG || *id == ENCODE_MUX_PROG {
                 queue[pos].encode_last_frame_at = Some(unix_now());
             }
             if *id == ENCODE_CONCAT_PROG {

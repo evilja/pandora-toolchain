@@ -62,6 +62,14 @@ args = 0
 text = "イントロパス `2/2`\nフレーム `{} / {}` • `{} FPS` • `{} kbit/s`"
 args = 4
 
+[ENCODE_AUDIO_PROG]
+text = "多重化中 • 音声トラック\n音声 `{} / {}`"
+args = 2
+
+[ENCODE_MUX_PROG]
+text = "多重化中 • 映像 + 音声\nフレーム `{} / {}`"
+args = 2
+
 [QUEUE_POSITION]
 text = "待機位置 `#{}` • 推定待ち時間 `{}`"
 args = 2

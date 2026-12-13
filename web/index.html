@@ -144,6 +144,7 @@
   function phaseLabel(t) {
     if (t === "download") return "downloading";
     if (t === "encode") return "encoding";
+    if (t === "mux") return "muxing";
     if (t === "upload" || t === "upload_all") return "uploading";
     if (t === "probe") return "probing";
     if (t === "forward") return "waiting on a shared job";
@@ -160,6 +161,12 @@
       if (p.kbps) m += " · " + esc(p.kbps) + " kbit/s";
       if (p.eta_secs != null) m += " · ETA " + esc(PN.formatEta(p.eta_secs));
       return m;
+    }
+    if (p.type === "mux") {
+      // The video is encoded; pnmpeg is taking the source audio, then muxing it beside the video.
+      return PN.pct(p.percent) + "% · " + (p.step === "audio"
+        ? "audio track " + esc(p.done) + "/" + esc(p.total)
+        : "muxing video + audio · frame " + esc(p.done) + "/" + esc(p.total));
     }
     if (p.type === "download") {
       if (p.waiting) return "Waiting on a cached input — a duplicate job is fetching the same source.";

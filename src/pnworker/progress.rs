@@ -2,7 +2,7 @@ use crate::lib::db::core::JobDb;
 use crate::pnworker::core::Stage;
 use crate::pnworker::estimate::remaining_secs_active;
 use crate::pnworker::messages::{
-    BACKUPALL_PROG, CARAMEL_DONE, CARAMEL_ENCODE_PROG, CARAMEL_FAIL, CARAMEL_PROG, CARAMEL_UPLOAD_PROG, CARAMEL_VERIFY_PROG, ENCODE_CONCAT_PROG, SUBSMEDIA_DONE, SUBSMEDIA_FAIL, SUBSMEDIA_PROG, ENCODE_PROG, MessagePayload, PROBE_ROW, TORRENT_PROG,
+    BACKUPALL_PROG, CARAMEL_DONE, CARAMEL_ENCODE_PROG, CARAMEL_FAIL, CARAMEL_PROG, CARAMEL_UPLOAD_PROG, CARAMEL_VERIFY_PROG, ENCODE_AUDIO_PROG, ENCODE_CONCAT_PROG, ENCODE_MUX_PROG, SUBSMEDIA_DONE, SUBSMEDIA_FAIL, SUBSMEDIA_PROG, ENCODE_PROG, MessagePayload, PROBE_ROW, TORRENT_PROG,
     TORRENT_PROG_SELECT, UPLOAD_BACKUP_PROG, UPLOAD_DONE, UPLOAD_PROG,
 };
 
@@ -35,6 +35,15 @@ pub(crate) async fn persist_side_effects(
             "type": "encode", "frame": frame, "total": total,
             "fps": fps, "percent": encode_percent(&frame, &total),
             "eta_secs": encode_eta_secs(&frame, &total, &fps),
+        });
+        db.update_progress(job_id, &v.to_string()).await.ok();
+    } else if *id == ENCODE_AUDIO_PROG || *id == ENCODE_MUX_PROG {
+        let done = args.get(0).cloned().unwrap_or_default();
+        let total = args.get(1).cloned().unwrap_or_default();
+        let step = if *id == ENCODE_AUDIO_PROG { "audio" } else { "mux" };
+        let v = serde_json::json!({
+            "type": "mux", "step": step, "done": done, "total": total,
+            "percent": mux_percent(&done, &total),
         });
         db.update_progress(job_id, &v.to_string()).await.ok();
     } else if *id == TORRENT_PROG {
@@ -311,6 +320,21 @@ fn encode_percent(frame: &str, total: &str) -> u64 {
     ((f / t) * 100.0).clamp(0.0, 100.0) as u64
 }
 
+// The audio step counts `m:ss`, the mux step frames; both reduce to a plain number of units.
+fn mux_units(value: &str) -> Option<f64> {
+    match value.split_once(':') {
+        Some((minutes, seconds)) => Some(minutes.parse::<f64>().ok()? * 60.0 + seconds.parse::<f64>().ok()?),
+        None => value.parse().ok(),
+    }
+}
+
+fn mux_percent(done: &str, total: &str) -> u64 {
+    match (mux_units(done), mux_units(total)) {
+        (Some(done), Some(total)) if total > 0.0 => ((done / total) * 100.0).clamp(0.0, 100.0) as u64,
+        _ => 0,
+    }
+}
+
 fn encode_eta_secs(frame: &str, total: &str, fps: &str) -> Option<u64> {
     remaining_secs_active(
         frame.parse().ok(),
@@ -376,6 +400,14 @@ fn backupall_percent(rows: &str) -> u64 {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn mux_percent_reads_clock_and_frames() {
+        assert_eq!(super::mux_percent("11:50", "23:41"), 49);
+        assert_eq!(super::mux_percent("34082", "34082"), 100);
+        assert_eq!(super::mux_percent("0:30", "?"), 0);
+    }
+
     use super::*;
 
     #[test]
