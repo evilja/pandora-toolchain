@@ -106,6 +106,7 @@ Any API token may use the tracing routes; a local token is not required. `POST /
 
 - `GET /api/v1/jobs` (all non-archived; `?status=ongoing` filters to non-terminal; `?status=recent` returns archived rows too and accepts `limit=1..500` plus a unix-second `since`, defaulting to the last 50)
 - `GET /api/v1/jobs/:id`
+- `GET /api/v1/detailed-anime/:id`: what a smartcode job released, by its job id (usually the `job_id` that `POST /git/smartcode` returned): `{ job_id (string), anime_slug, anime_name, episode }`. `episode` is the row's episode, the same value `/smartlist` lists it under. `anime_slug` and `anime_name` come from the `meta.toml` of the channel the job ran in, as that channel is attached **now**: a channel re-attached to another anime since then names the new one, just as `/smartlist` would. Reach is the same as `GET /jobs/:id`, so a job out of reach is a `404`. It is also a `404` for a job that is not an episode (a bare `/encode`, a Movie channel's release) or whose channel has no attachment any more, each with a plain-text reason.
 - `POST /api/v1/jobs/encode`
 - `POST /api/v1/jobs/backup`
 - `POST /api/v1/jobs/probe`

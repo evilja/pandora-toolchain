@@ -101,6 +101,25 @@ pub async fn list_attachments(server_id: u64) -> Vec<Attachment> {
     out
 }
 
+// The anime a channel is attached to, as its `meta.toml` names it now. `None` when the channel was
+// never attached or has been detached: the same test `list_attachments` uses to skip a channel.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChannelAnime {
+    pub mal_id: u64,
+    pub name: String,
+    pub slug: String,
+}
+
+pub fn channel_anime(server_id: u64, channel_id: u64) -> Option<ChannelAnime> {
+    let meta = read_channel_meta(server_id, channel_id);
+    meta.kind.as_ref()?;
+    Some(ChannelAnime {
+        mal_id: meta.mal_id?,
+        name: meta.name.unwrap_or_default(),
+        slug: meta.slug.unwrap_or_default(),
+    })
+}
+
 pub async fn init_repo(
     server_id: u64,
     channel_id: u64,

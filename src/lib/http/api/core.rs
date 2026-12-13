@@ -22,8 +22,8 @@ use crate::pnworker::batch::batch_job_for_token;
 use crate::lib::http::acix::{AnimeCix, MediaType, MixedUpload};
 use crate::lib::db::core::{JobDb, JobStatus};
 use crate::lib::git::{
-    attach_repo, attachment_health, destruct_repo, detach_channel, init_repo, list_attachments, set_source,
-    smartcode_merge, Credits, RepoOutcome,
+    attach_repo, attachment_health, channel_anime, destruct_repo, detach_channel, init_repo, list_attachments, set_source,
+    smartcode_merge, ChannelAnime, Credits, RepoOutcome,
 };
 use crate::lib::p2p::nyaaise::nyaaise;
 use crate::lib::p2p::nyaaise::TorrentType;
@@ -224,6 +224,7 @@ pub async fn serve(tx: Sender<JobClass>, port: u16) -> Result<(), Box<dyn std::e
     let protected = Router::new()
         .route("/jobs", get(list_jobs))
         .route("/jobs/:id", get(get_job))
+        .route("/detailed-anime/:id", get(detailed_anime))
         .route("/jobs/encode", post(submit_encode))
         .route("/jobs/backup", post(submit_backup))
         .route("/jobs/probe", post(submit_probe))
@@ -985,6 +986,44 @@ async fn get_job(
         Ok(_) => (StatusCode::NOT_FOUND, "no such job").into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
+}
+
+// The anime and episode a smartcode job released, by its job id. The row records the channel and
+// the episode at queue time; the anime is the one that channel's `meta.toml` is attached to now,
+// which is also how `/smartlist` names a channel's releases. Reach is the same as `GET /jobs/:id`:
+// a job the caller cannot see is a 404, not a 403, so ids cannot be probed.
+async fn detailed_anime(
+    State(st): State<AppState>,
+    Extension(auth): Extension<ApiAuth>,
+    Path(id): Path<u64>,
+) -> Response {
+    let row = match st.db.get_job(id).await {
+        Ok(Some(row)) if row_is_visible(&st, &auth, &row).await => row,
+        Ok(_) => return (StatusCode::NOT_FOUND, "no such job").into_response(),
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    let anime = row
+        .server_id
+        .and_then(|server_id| channel_anime(server_id as u64, row.channel_id as u64));
+    match detailed_anime_body(id, row.episode_number(), anime) {
+        Ok(body) => Json(body).into_response(),
+        Err(reason) => (StatusCode::NOT_FOUND, reason).into_response(),
+    }
+}
+
+fn detailed_anime_body(
+    job_id: u64,
+    episode: Option<i64>,
+    anime: Option<ChannelAnime>,
+) -> Result<serde_json::Value, &'static str> {
+    let episode = episode.ok_or("job is not an episode of an anime")?;
+    let anime = anime.ok_or("the job's channel is not attached to an anime")?;
+    Ok(json!({
+        "job_id": job_id.to_string(),
+        "anime_slug": anime.slug,
+        "anime_name": anime.name,
+        "episode": episode,
+    }))
 }
 
 // A payload may name the preset its job encodes with, overriding the server default that
@@ -1824,6 +1863,23 @@ pub(super) fn base64_decode_bytes(input: &str) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn detailed_anime_names_the_slug_name_and_episode() {
+        let anime = ChannelAnime { mal_id: 5081, name: "Bakemonogatari".into(), slug: "bakemonogatari".into() };
+        let body = detailed_anime_body(9_007_199_254_740_993, Some(3), Some(anime.clone())).unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "job_id": "9007199254740993",
+                "anime_slug": "bakemonogatari",
+                "anime_name": "Bakemonogatari",
+                "episode": 3,
+            })
+        );
+        assert!(detailed_anime_body(1, None, Some(anime)).is_err());
+        assert!(detailed_anime_body(1, Some(3), None).is_err());
+    }
 
     // Every asset the page loads gets the version, and nothing else in the page is touched — the
     // bare path appears once per tag, so a miss here would silently leave that file cacheable.
