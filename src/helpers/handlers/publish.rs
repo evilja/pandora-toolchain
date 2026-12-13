@@ -870,7 +870,7 @@ async fn publish_openanime(
             slug, season, episode, e
         ));
     }
-    let (players, skipped) = match plan_players(uploaded, Resolutions::new(true, false, false)) {
+    let (players, skipped) = match plan_players(uploaded, Resolutions::new(false, true, false, false)) {
         Ok(planned) => planned,
         Err(e) => return Outcome::Skipped(e.trim_start_matches("Error: ").to_string()),
     };

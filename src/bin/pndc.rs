@@ -3933,9 +3933,9 @@ impl EventHandler for Handler {
                     CreateCommandOption::new(CommandOptionType::String, "resolutions", "Resolution flags sent with the Google Drive player")
                         .add_string_choice("1080p", "1080p")
                         .add_string_choice("1080p + 720p", "1080p+720p")
-                        .add_string_choice("1080p + 720p + 480p", "1080p+720p+480p")
+                        .add_string_choice("1080p + 720p + 360p", "1080p+720p+360p")
                         .add_string_choice("720p", "720p")
-                        .add_string_choice("480p", "480p")
+                        .add_string_choice("360p", "360p")
                 )
                 .add_option(
                     CreateCommandOption::new(CommandOptionType::String, "contributors", "Contributor credits; defaults to the channel's TL/TLC/TS/QC credits")

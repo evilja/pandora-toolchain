@@ -1,13 +1,9 @@
 use super::*;
 use pandora_toolchain::lib::publishlog::log_publish;
 use pandora_toolchain::lib::http::openanime::{
-    Anime, EpisodeSource, OpenAnime, Player, PlayerProvider, Resolutions,
+    Anime, EpisodeSource, OpenAnime, Player, Resolutions,
 };
 use pandora_toolchain::pnworker::server_config::{read_server_fansub, FansubSite};
-
-// Ordered the way the OpenAnime episode page lists sources: the Drive index first, then the public
-// streaming mirrors.
-const UPLOAD_LINK_KEYS: &[&str] = &["drive", "byse", "lulustream", "voe"];
 
 pub async fn handle_openanimeconfirm(ctx: &Context, command: &serenity::all::CommandInteraction) {
     let Some(job_id) = resolve_job_option(ctx, command, true).await else {
@@ -212,54 +208,29 @@ async fn resolve_anime(
     }
 }
 
-// OpenAnime only accepts the player adapters it documents, so an upload host it cannot embed is
-// reported as skipped rather than pushed through a guessed adapter number.
+// Only the job's Google Drive link goes to OpenAnime. The streaming mirrors (Byse, LuluStream,
+// Voe) are AnimeciX/Anizm sources and are deliberately not published here, so they are neither
+// sent nor listed as skipped; the empty skipped list keeps the shape the summary expects.
 pub(super) fn plan_players(
     uploaded: &serde_json::Value,
     resolutions: Resolutions,
 ) -> Result<(Vec<(String, Player)>, Vec<String>), String> {
-    let mut players = Vec::new();
-    let mut skipped = Vec::new();
-    for key in UPLOAD_LINK_KEYS {
-        let Some(url) = link_value(uploaded, key) else {
-            continue;
-        };
-        let player = if *key == "drive" {
-            Player::google_drive(url.clone(), resolutions)
-        } else {
-            match PlayerProvider::from_url(&url) {
-                Some(provider) => Player::new(provider, url.clone()),
-                None => {
-                    skipped.push(format!("{} (no OpenAnime player adapter)", key));
-                    continue;
-                }
-            }
-        };
-        match player {
-            Ok(player) => players.push(((*key).to_string(), player)),
-            Err(e) => skipped.push(format!("{} ({})", key, e)),
-        }
+    let Some(url) = link_value(uploaded, "drive") else {
+        return Err("Error: job has no Google Drive link to publish on OpenAnime.".to_string());
+    };
+    match Player::google_drive(url, resolutions) {
+        Ok(player) => Ok((vec![("drive".to_string(), player)], Vec::new())),
+        Err(e) => Err(format!("Error: the job's Google Drive link cannot be published on OpenAnime: {}", e)),
     }
-    if players.is_empty() {
-        return Err(format!(
-            "Error: job has no links OpenAnime can publish.{}",
-            if skipped.is_empty() {
-                String::new()
-            } else {
-                format!(" Skipped: {}.", skipped.join(", "))
-            }
-        ));
-    }
-    Ok((players, skipped))
 }
 
 fn resolutions_option(command: &serenity::all::CommandInteraction) -> Result<Resolutions, String> {
     match option_str(command, "resolutions").map(str::trim) {
-        None | Some("1080p") => Ok(Resolutions::new(true, false, false)),
+        None | Some("1080p") => Ok(Resolutions::new(false, true, false, false)),
         Some("1080p+720p") => Ok(Resolutions::hd()),
-        Some("1080p+720p+480p") => Ok(Resolutions::new(true, true, true)),
-        Some("720p") => Ok(Resolutions::new(false, true, false)),
-        Some("480p") => Ok(Resolutions::new(false, false, true)),
+        Some("1080p+720p+360p") => Ok(Resolutions::new(false, true, true, true)),
+        Some("720p") => Ok(Resolutions::new(false, false, true, false)),
+        Some("360p") => Ok(Resolutions::new(false, false, false, true)),
         Some(other) => Err(format!("Error: unknown resolution set `{}`.", other)),
     }
 }
@@ -364,12 +335,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn drive_and_documented_hosts_become_players_and_the_rest_are_skipped() {
+    fn only_the_drive_link_becomes_a_player() {
         let uploaded = serde_json::json!({
             "drive": "https://drive.google.com/file/d/abc123/view?usp=sharing",
-            "lulustream": "https://lulustream.com/e/xyz",
+            "lulustream": "https://luluvdo.com/e/xyz",
             "byse": "https://byse.sx/e/byse",
-            "voe": "Voe Bekleniyor"
+            "voe": "https://voe.sx/e/abc"
         });
 
         let (players, skipped) = plan_players(&uploaded, Resolutions::hd()).unwrap();
@@ -377,29 +348,31 @@ mod tests {
             .iter()
             .map(|(label, _)| label.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(labels, vec!["drive", "lulustream"]);
-        assert_eq!(players[0].1.number(), 7);
-        assert_eq!(players[1].1.number(), 9);
-        assert_eq!(skipped, vec!["byse (no OpenAnime player adapter)".to_string()]);
+        assert_eq!(labels, vec!["drive"]);
+        // openani.me's own form sends Google Drive as player 6.
+        assert_eq!(players[0].1.number(), 6);
+        assert!(skipped.is_empty(), "{:?}", skipped);
     }
 
     #[test]
-    fn upload_progress_placeholders_never_become_players() {
+    fn a_job_without_a_drive_link_publishes_nothing() {
         let uploaded = serde_json::json!({
             "drive": "Google 12/100 MB",
-            "byse": "Byse Başarısız"
+            "lulustream": "https://luluvdo.com/e/xyz"
         });
         let error = plan_players(&uploaded, Resolutions::hd()).unwrap_err();
-        assert!(error.contains("no links OpenAnime can publish"), "{}", error);
+        assert!(error.contains("no Google Drive link"), "{}", error);
     }
 
     #[test]
     fn requested_resolution_flags_reach_the_drive_player() {
         let uploaded = serde_json::json!({ "drive": "https://drive.google.com/file/d/abc/view" });
-        let (players, _) = plan_players(&uploaded, Resolutions::new(true, true, true)).unwrap();
+        let (players, _) =
+            plan_players(&uploaded, Resolutions::new(false, true, true, true)).unwrap();
         let value = serde_json::to_value(&players[0].1).unwrap();
-        assert_eq!(value["extra"]["resolutions"]["480p"], true);
+        assert_eq!(value["extra"]["resolutions"]["360p"], true);
         assert_eq!(value["extra"]["resolutions"]["1080p"], true);
+        assert_eq!(value["extra"]["resolutions"]["2160p"], false);
     }
 
     #[test]
@@ -414,7 +387,7 @@ mod tests {
             &["byse (no OpenAnime player adapter)".to_string()],
             &["lulustream: HTTP 500".to_string()],
         );
-        assert!(text.starts_with("Partially published job `5`"), "{}", text);
+        assert!(text.starts_with("Partially published to OpenAnime `slug`"), "{}", text);
         assert!(text.contains("Skipped: byse"), "{}", text);
         assert!(text.contains("Failed: lulustream: HTTP 500"), "{}", text);
     }
