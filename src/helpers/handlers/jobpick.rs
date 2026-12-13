@@ -179,11 +179,16 @@ fn job_notes() -> &'static Mutex<HashMap<u64, String>> {
 
 // A command's reply, headed by the job it was run against when that job was assumed rather than
 // named. Keyed by the interaction so the reply funnels can call it without being handed anything.
+// Every publish command's reply passes through here, so it is also where the reply is fitted to
+// Discord's limit: an `/akiraconfirm` error that quoted a provider's response twice ran past 2000
+// characters, serenity refused the edit, and the reply sat on "thinking" with the answer only in
+// `publish.log`, which keeps the whole text.
 pub fn with_job_note(command: &serenity::all::CommandInteraction, content: String) -> String {
-    match job_notes().lock().unwrap().get(&command.id.get()) {
+    let content = match job_notes().lock().unwrap().get(&command.id.get()) {
         Some(note) => format!("{}\n{}", note, content),
         None => content,
-    }
+    };
+    fit_message(&content)
 }
 
 #[cfg(test)]
