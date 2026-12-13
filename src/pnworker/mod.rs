@@ -31,5 +31,6 @@ pub mod caramel;
 pub mod research;
 pub mod link;
 pub mod boot;
+pub mod hooks;
 
 pub(crate) mod metrics;

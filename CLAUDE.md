@@ -17,6 +17,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **docs/SETUP.md** — first-run configuration (`pndc --setup`), the required-key trigger, and the no-TTY template path.
 - **docs/SUBTITLES.md** — the `/subs` browser subtitle editor: its files, document model, phone/desktop layout, and tools (HYDRA, timing, styles).
 - **docs/CARAMEL.md** — Caramel's CRF model: the lab (`pnmpeg --caramel-lab`), the dataset, training and its gate (`pnmpeg --caramel-train`), installed models, and the idle-time research worker.
+- **docs/HOOKS.md** — operator hooks: `DB/hooks/hooks.toml`, the JSON event a hook receives on stdin, ordering/timeouts, and why hooks are processes rather than loaded libraries.
 
 `AGENTS.md` is the same index for other agents; keep the two consistent if you change the doc set.
 
