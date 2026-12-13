@@ -288,8 +288,11 @@ pub fn run_linear_aot_with_log(
     command
         .args(["-v", "info", "-i", "pipe:0", "-map", "0:v:0", "-an", "-sn", "-vf", &filter])
         .args(&config.video_args);
+    // No `+faststart`: this video-only file is never served, only stream-copied into the final
+    // MP4 or HLS layout, and that mux places the index itself. Moving the moov atom here was a
+    // second full rewrite of a ~1 GB file between the last frame and the handoff seeing it done.
     command
-        .args(["-movflags", "+faststart", "-progress", "pipe:1", "-nostats",
+        .args(["-progress", "pipe:1", "-nostats",
             "-f", "mp4", "-y"])
         .arg(&temporary)
         .stdin(Stdio::piped())

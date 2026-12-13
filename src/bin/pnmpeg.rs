@@ -1292,6 +1292,54 @@ fn apply_source_audio_encoder(params: &mut Vec<FfmpegParams>, encoder: &'static 
     params.insert(output, FfmpegParams::Ca(Cow::Borrowed(encoder)));
 }
 
+// The last progress an adopted AOT reported, kept for the passes that run after its video is done.
+// The audio pass and the final mux each go over the whole episode and print nothing the worker can
+// read, and the worker's layer is rebooted after 160 seconds without a message. On a slow disk a
+// ~1 GB FLAC-sourced episode outlasted that between them — the mux's own `+faststart` rewrite is a
+// second full copy — and the job was killed with its video already encoded. Repeating this line
+// while they run is what tells the worker the encode is still alive.
+struct HandoffProgress<'a> {
+    proto: &'a Protocol,
+    neg: &'a str,
+    fps: String,
+    frame: String,
+    total: String,
+    bitrate: String,
+}
+
+impl HandoffProgress<'_> {
+    fn emit(&self) {
+        let (fps, frame, total, bitrate) = (&self.fps, &self.frame, &self.total, &self.bitrate);
+        println!("{}", pn_emit!(
+            protocol = self.proto,
+            negkey = self.neg,
+            schema = [leaf, [leaf, leaf, leaf, leaf]],
+            data = ["0", [fps, frame, total, bitrate]]
+        ).unwrap());
+    }
+
+    // Wait for `child`, re-emitting the progress every five seconds. `None` means the job's cancel
+    // file appeared; the child has been killed and reaped, and the caller cleans up its own output.
+    fn wait(&self, child: &mut std::process::Child, args: &Args) -> Result<Option<std::process::ExitStatus>, String> {
+        let mut last_emit = std::time::Instant::now();
+        loop {
+            if args.cancelfile.as_deref().is_some_and(|path| Path::new(path).exists()) {
+                child.kill().ok();
+                child.wait().ok();
+                return Ok(None);
+            }
+            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                return Ok(Some(status));
+            }
+            if last_emit.elapsed() >= Duration::from_secs(5) {
+                self.emit();
+                last_emit = std::time::Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+}
+
 // The AOT final mux, written as HLS instead of an MP4.
 fn mux_linear_aot_hls(
     video: &Path,
@@ -1299,6 +1347,8 @@ fn mux_linear_aot_hls(
     directory: &Path,
     mux_errors: &Path,
     name_template: &str,
+    progress: &HandoffProgress,
+    args: &Args,
     log: &mut ToolLog,
 ) -> Result<String, String> {
     let names = prepare_hls_output(
@@ -1308,7 +1358,7 @@ fn mux_linear_aot_hls(
         None,
         name_template,
     )?;
-    let status = Command::new(resolve_runtime_binary("ffmpeg"))
+    let mut child = Command::new(resolve_runtime_binary("ffmpeg"))
         .args(["-v", "error", "-i"])
         .arg(video)
         .args(["-i"])
@@ -1316,8 +1366,12 @@ fn mux_linear_aot_hls(
         .args(["-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-y"])
         .args(names.muxer_args_in(directory))
         .stderr(std::fs::File::create(mux_errors).map(Stdio::from).unwrap_or_else(|_| Stdio::null()))
-        .status()
+        .spawn()
         .map_err(|e| format!("spawn linear AOT HLS mux: {e}"))?;
+    let Some(status) = progress.wait(&mut child, args)? else {
+        std::fs::remove_dir_all(directory).ok();
+        return Err("cancelled".to_string());
+    };
     if !status.success() {
         std::fs::remove_dir_all(directory).ok();
         return Err(format!(
@@ -1586,6 +1640,19 @@ fn finish_linear_aot(
         std::fs::remove_file(&aot_video).ok();
         return Ok(false);
     }
+    // From here on nothing reads the AOT's state, so this is the progress the worker keeps hearing
+    // until the job is done: the frames the video finished at, against the total it was checked
+    // against above.
+    let finished = HandoffProgress {
+        proto,
+        neg,
+        fps: ((completed.frames.saturating_sub(initial_frames) as f64)
+            / wait_started.elapsed().as_secs_f64().max(0.001)).round().to_string(),
+        frame: completed.frames.to_string(),
+        total: total.to_string(),
+        bitrate: media_bitrate_kbps(completed.bytes, completed.media_micros).to_string(),
+    };
+    finished.emit();
     // The downloader has completed before this invocation, and the video-only AOT has
     // now closed its source. Wait out the bind-mount rename window before opening audio.
     for _ in 0..AUDIO_RETRY_ATTEMPTS {
@@ -1624,17 +1691,9 @@ fn finish_linear_aot(
         .stderr(std::fs::File::create(&audio_errors).map(Stdio::from).unwrap_or_else(|_| Stdio::null()))
         .spawn()
         .map_err(|e| format!("spawn linear AOT audio pass: {e}"))?;
-    let audio_status = loop {
-        if args.cancelfile.as_deref().is_some_and(|path| Path::new(path).exists()) {
-            audio_child.kill().ok();
-            audio_child.wait().ok();
-            std::fs::remove_dir_all(&scratch).ok();
-            return Err("cancelled".to_string());
-        }
-        if let Some(status) = audio_child.try_wait().map_err(|e| e.to_string())? {
-            break status;
-        }
-        std::thread::sleep(Duration::from_millis(250));
+    let Some(audio_status) = finished.wait(&mut audio_child, args)? else {
+        std::fs::remove_dir_all(&scratch).ok();
+        return Err("cancelled".to_string());
     };
     if !audio_status.success() {
         return Err(format!(
@@ -1653,11 +1712,13 @@ fn finish_linear_aot(
                 Path::new(directory),
                 &mux_errors,
                 args.hls_name_template(),
+                &finished,
+                args,
                 log,
             )?
         }
         None => {
-            let mux_status = Command::new(resolve_runtime_binary("ffmpeg"))
+            let mut mux_child = Command::new(resolve_runtime_binary("ffmpeg"))
                 .args(["-v", "error", "-i"])
                 .arg(&aot_video)
                 .args(["-i"])
@@ -1666,8 +1727,13 @@ fn finish_linear_aot(
                 .args(video_metadata_args())
                 .arg(&output)
                 .stderr(std::fs::File::create(&mux_errors).map(Stdio::from).unwrap_or_else(|_| Stdio::null()))
-                .status()
+                .spawn()
                 .map_err(|e| format!("spawn linear AOT final mux: {e}"))?;
+            let Some(mux_status) = finished.wait(&mut mux_child, args)? else {
+                std::fs::remove_file(&output).ok();
+                std::fs::remove_dir_all(&scratch).ok();
+                return Err("cancelled".to_string());
+            };
             if !mux_status.success() {
                 return Err(format!(
                     "linear AOT final mux failed: {}; ffmpeg said: {}",
