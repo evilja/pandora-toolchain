@@ -1003,6 +1003,8 @@ pub const PNW_BLOCKED: &str = "PNW_BLOCKED";
 pub const PNW_NO_JOB: &str = "PNW_NO_JOB";
 pub const PNW_NO_CHANNEL_JOB: &str = "PNW_NO_CHANNEL_JOB";
 pub const PNW_WAITING: &str = "PNW_WAITING";
+pub const PNW_DENC_BAD: &str = "PNW_DENC_BAD";
+pub const PNW_DENC_FAIL: &str = "PNW_DENC_FAIL";
 
 #[cfg(test)]
 mod tests {

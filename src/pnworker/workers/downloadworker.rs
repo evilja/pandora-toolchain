@@ -1,6 +1,7 @@
 use crate::lib::env::core::get_pandora_env;
 use crate::lib::env::standard::{PNASS, PNCURL, PNMPEG, PNP2P};
 use crate::lib::p2p::nyaaise::TorrentType;
+use crate::lib::pnwatcher::denc_seconds;
 use crate::lib::protocol::core::Protocol;
 use crate::pnworker::core::Stage;
 use crate::pnworker::core::{CommData, WorkerMsg};
@@ -381,7 +382,12 @@ async fn run_download_job(
         return;
     }
 
-    let mut planner =if let Some(mode) = aot_mode {
+    // A dummy source is written in one go and never publishes a download prefix, so a planner
+    // started against it would wait on a file that is already finished.
+    let dummy = matches!(&torrent, TorrentType::Direct(link) if denc_seconds(link).is_some());
+    let mut planner = if dummy {
+        None
+    } else if let Some(mode) = aot_mode {
         start_download_planner(&directory, &pnmpeg_path, &pnass_path, job_id, mode).await
     } else {
         None
@@ -532,6 +538,46 @@ async fn run_download_job(
                 ))
                 .await
                 .unwrap();
+                return;
+            }
+            if let Some(seconds) = denc_seconds(link) {
+                let result = crate::pnworker::denc::write_dummy_source(
+                    &directory,
+                    &target_path,
+                    seconds,
+                    job_id,
+                )
+                .await;
+                match result {
+                    ToolResult::Success => {
+                        tx.send((
+                            job_id,
+                            MessagePayload::Static(TORRENT_DONE),
+                            Some(Stage::Downloaded),
+                        ))
+                        .await
+                        .unwrap();
+                    }
+                    ToolResult::Fail => {
+                        tx.send((
+                            job_id,
+                            MessagePayload::Static(TORRENT_FAIL),
+                            Some(Stage::Failed),
+                        ))
+                        .await
+                        .unwrap();
+                    }
+                    ToolResult::Cancel => {
+                        tx.send((
+                            job_id,
+                            MessagePayload::Static(JOB_CANCELLED),
+                            Some(Stage::Cancelled),
+                        ))
+                        .await
+                        .unwrap();
+                    }
+                }
+                println!("[Pandora Downloader] End of Session");
                 return;
             }
             let result = run_tool(

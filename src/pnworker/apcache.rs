@@ -27,6 +27,18 @@ pub async fn download_and_cache(link: &str, file_index: Option<u64>) -> Result<u
 
     let torrent = nyaaise(link);
     let mut proto = Protocol::new(vec![1]);
+    // `denc:short` and `denc:long` are not URLs. `nyaaise` would treat them as torrent links.
+    if let Some(seconds) = crate::lib::pnwatcher::denc_seconds(link) {
+        let target = torrent_dir.join("input.mkv");
+        let result = crate::pnworker::denc::write_dummy_source(&directory, &target, seconds, job_id).await;
+        if !matches!(result, ToolResult::Success) {
+            cleanup(&directory).await;
+            return Err("dummy source failed".to_string());
+        }
+        cache_downloaded_file(&target, link, None).await?;
+        cleanup(&directory).await;
+        return Ok(1);
+    }
     let result = match &torrent {
         TorrentType::GDrive(url) => {
             let target = torrent_dir.join("input.mkv");

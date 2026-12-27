@@ -129,6 +129,62 @@ pub fn job_sent_after(
     !seen.contains(&job_id) && requested_at >= command_secs.saturating_sub(2)
 }
 
+// Dummy encodes. Short is long enough to see the job move; long is a couple of minutes of the
+// same black frame, still cheap to generate and enough to watch an encode through.
+pub const DENC_SHORT_SECS: u32 = 10;
+pub const DENC_LONG_SECS: u32 = 120;
+
+// A script with a header and no dialogue. The encode pipeline and a server watermark both expect
+// an ASS file; this one burns nothing of its own.
+pub const DENC_SUBTITLE: &str = "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,48,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DencLength {
+    Short,
+    Long,
+}
+
+impl DencLength {
+    pub fn seconds(self) -> u32 {
+        match self {
+            DencLength::Short => DENC_SHORT_SECS,
+            DencLength::Long => DENC_LONG_SECS,
+        }
+    }
+
+    // Not a URL. The download worker recognises this and writes the black video itself, so a
+    // Mini node can run the job without fetching a source that does not exist.
+    pub fn source(self) -> &'static str {
+        match self {
+            DencLength::Short => "denc:short",
+            DencLength::Long => "denc:long",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DencLength::Short => "dummy short 1080p",
+            DencLength::Long => "dummy long 1080p",
+        }
+    }
+}
+
+pub fn parse_denc(token: &str) -> Option<DencLength> {
+    match token.trim().to_ascii_lowercase().as_str() {
+        "/s" | "/short" => Some(DencLength::Short),
+        "/l" | "/long" => Some(DencLength::Long),
+        _ => None,
+    }
+}
+
+pub fn denc_seconds(link: &str) -> Option<u32> {
+    match link.trim() {
+        "denc:short" => Some(DENC_SHORT_SECS),
+        "denc:long" => Some(DENC_LONG_SECS),
+        _ => None,
+    }
+}
+
 pub fn parse_target(token: &str) -> Option<Target> {
     let token = token.trim();
     if let Some(id) = token.strip_prefix("@job/") {
@@ -318,6 +374,14 @@ mod tests {
         assert!(job_open(0, 3));
         assert!(!job_open(0, 6));
         assert!(!job_open(1, 3));
+        assert_eq!(parse_denc("/s"), Some(DencLength::Short));
+        assert_eq!(parse_denc("/short"), Some(DencLength::Short));
+        assert_eq!(parse_denc("/L"), Some(DencLength::Long));
+        assert_eq!(parse_denc("/long"), Some(DencLength::Long));
+        assert_eq!(parse_denc("/nx/eq"), None);
+        assert_eq!(denc_seconds("denc:short"), Some(DENC_SHORT_SECS));
+        assert_eq!(denc_seconds("denc:long"), Some(DENC_LONG_SECS));
+        assert_eq!(denc_seconds("https://example.com/a.mkv"), None);
         assert_eq!(parse_host("/host/dr"), Some(Host::Drive));
         assert_eq!(parse_host("/host/by"), Some(Host::Byse));
         assert_eq!(parse_host("/host/vo"), Some(Host::Voe));

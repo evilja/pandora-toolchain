@@ -271,7 +271,7 @@ text = "Video copy with mixed AAC audio"
 args = 0
 
 [PNW_HELP]
-text = "PNwatcher (Witch):\ndlcache @job/<id>|@nyaa/<id> — drop the input cache\napcache @job/<id>|@nyaa/<id> — download and cache only\nkill @job/<id>|/nx/eq|/nx/pq — cancel like ❌\nbenchmark [/nx/eq|/nx/pq] — or reply to the job message\ndld <job|/nx> /host/dr|by|vo|lu — skip or stop that host\nprohibit|allow /u/<id>|/s/<id>\ncollect <job|/nx> — attach the job subtitle\nleave /snx|/s/<id>\ni /u/<id>|/s/<id>|/b\nlightsout — delete these commands and answer in DMs\nh — this list"
+text = "PNwatcher (Witch):\ndlcache @job/<id>|@nyaa/<id> — drop the input cache\napcache @job/<id>|@nyaa/<id> — download and cache only\nkill @job/<id>|/nx/eq|/nx/pq — cancel like ❌\nbenchmark [/nx/eq|/nx/pq] — or reply to the job message\ndld <job|/nx> /host/dr|by|vo|lu — skip or stop that host\nprohibit|allow /u/<id>|/s/<id>\ncollect <job|/nx> — attach the job subtitle\nleave /snx|/s/<id>\ni /u/<id>|/s/<id>|/b\ndenc /s|/short|/l|/long — dummy encode, black 1080p, no subtitle\nlightsout — delete these commands and answer in DMs\nh — this list"
 args = 0
 
 [PNW_UNKNOWN]
@@ -408,4 +408,12 @@ args = 0
 
 [PNW_WAITING]
 text = "Waiting for the next job."
+args = 0
+
+[PNW_DENC_BAD]
+text = "Use `/s` or `/l`."
+args = 0
+
+[PNW_DENC_FAIL]
+text = "Could not post the dummy encode."
 args = 0

@@ -1,11 +1,14 @@
 use super::*;
 use pandora_toolchain::lib::db::core::{stage_label, JobDb, JobRow};
+use pandora_toolchain::lib::p2p::nyaaise::TorrentType;
 use pandora_toolchain::lib::pnwatcher::{
-    self, parse_host, parse_server_id, parse_target, parse_user_id, strip_prefix, Target,
+    self, parse_denc, parse_host, parse_server_id, parse_target, parse_user_id, strip_prefix,
+    Target, DENC_SUBTITLE,
 };
 use pandora_toolchain::pnworker::apcache::download_and_cache;
 use pandora_toolchain::pnworker::cache::drop_cached_inputs;
-use pandora_toolchain::pnworker::core::HalfJob;
+use pandora_toolchain::pnworker::core::{HalfJob, Job, JobType};
+use pandora_toolchain::pnworker::messages::COMMAND_WORKING;
 use serenity::builder::CreateAttachment;
 use tokio::sync::mpsc::Sender;
 
@@ -88,13 +91,17 @@ pub async fn handle_pnwatcher_message(
         "leave" => cmd_leave(ctx, msg, &args, &lang).await,
         "i" | "info" => cmd_info(ctx, msg, &args, &lang).await,
         "lightsout" => cmd_lightsout(msg, &lang),
+        "denc" => cmd_denc(ctx, msg, tx, &args, &lang).await,
         _ => format_message(PNW_UNKNOWN, &lang, &[command.clone()]),
     };
     let lightsout_now = pnwatcher::lightsout_enabled(msg.author.id.get());
     if lightsout_now && !lightsout {
         let _ = msg.delete(ctx).await;
     }
-    reply(ctx, msg, lightsout_now, &text).await;
+    // A posted dummy encode is the job message. There is nothing else to say.
+    if !text.is_empty() {
+        reply(ctx, msg, lightsout_now, &text).await;
+    }
     true
 }
 
@@ -127,6 +134,54 @@ async fn reply(ctx: &Context, msg: &Message, lightsout: bool, text: &str) {
         }
     }
     let _ = msg.channel_id.say(ctx, text).await;
+}
+
+// Posts a normal encode whose source is a generated black 1080p clip and whose subtitle has no
+// dialogue. The server preset, watermark, and uploads are the same as `/encode do`.
+async fn cmd_denc(
+    ctx: &Context,
+    msg: &Message,
+    tx: &Sender<JobClass>,
+    args: &[&str],
+    lang: &str,
+) -> String {
+    let Some(length) = args.first().and_then(|token| parse_denc(token)) else {
+        return get_message(PNW_DENC_BAD, lang);
+    };
+    if args.len() != 1 {
+        return get_message(PNW_DENC_BAD, lang);
+    }
+    let job_lang = read_lang(msg.guild_id);
+    let working = get_message(COMMAND_WORKING, &job_lang);
+    let response = match msg
+        .channel_id
+        .send_message(ctx, CreateMessage::new().content(working))
+        .await
+    {
+        Ok(message) => message,
+        Err(_) => return get_message(PNW_DENC_FAIL, lang),
+    };
+    if let Err(error) = response.react(ctx, '❌').await {
+        report_send_failure("cancel reaction", response.channel_id.get(), &error);
+    }
+    let mut job = Job::new(
+        msg.author.id.get(),
+        msg.channel_id.get(),
+        response.id.get(),
+        JobType::Encode,
+        response.id.get(),
+        TorrentType::Direct(length.source().to_string()),
+        DENC_SUBTITLE.as_bytes().to_vec(),
+        ctx.clone(),
+        response,
+        job_lang,
+        msg.guild_id.map(|guild| guild.get()),
+    );
+    job.display_link = Some(length.label().to_string());
+    if tx.send(JobClass::Job(job)).await.is_err() {
+        return get_message(PNW_DENC_FAIL, lang);
+    }
+    String::new()
 }
 
 async fn cmd_dlcache(args: &[&str], lang: &str) -> String {

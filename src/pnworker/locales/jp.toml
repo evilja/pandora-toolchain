@@ -1344,7 +1344,7 @@ text = "このコマンドにはWitchランク（4）が必要です。"
 args = 0
 
 [PNW_HELP]
-text = "dlcache @job|@nyaa\napcache @job|@nyaa\nkill @job|/nx/eq|/nx/pq\nbenchmark [/nx]\ndld <job|/nx> /host/dr|by|vo|lu\nprohibit|allow /u|/s\ncollect <job|/nx>\nleave /snx|/s\ni /u|/s|/b\nlightsout\nh"
+text = "dlcache @job|@nyaa\napcache @job|@nyaa\nkill @job|/nx/eq|/nx/pq\nbenchmark [/nx]\ndld <job|/nx> /host/dr|by|vo|lu\nprohibit|allow /u|/s\ncollect <job|/nx>\nleave /snx|/s\ni /u|/s|/b\ndenc /s|/l\nlightsout\nh"
 args = 0
 
 [PNW_UNKNOWN]
@@ -1481,4 +1481,12 @@ args = 0
 
 [PNW_WAITING]
 text = "waiting"
+args = 0
+
+[PNW_DENC_BAD]
+text = "/s|/l"
+args = 0
+
+[PNW_DENC_FAIL]
+text = "fail"
 args = 0

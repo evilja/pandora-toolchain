@@ -21,6 +21,7 @@ mod progress;
 mod lifecycle;
 pub mod cache;
 pub mod apcache;
+pub mod denc;
 mod forwarding;
 mod estimate;
 pub mod snapshot;
