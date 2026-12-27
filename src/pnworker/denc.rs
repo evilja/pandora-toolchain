@@ -12,7 +12,9 @@ pub async fn write_dummy_source(directory: &Path, target_path: &Path, seconds: u
             return ToolResult::Fail;
         }
     }
-    let partial = target_path.with_extension("mkv.part");
+    // ffmpeg picks the muxer from the extension. A name ending in `.part` is rejected before a
+    // frame is written, which is what made the first dummy jobs fail as a download.
+    let partial = target_path.with_extension("denc.mkv");
     let video = format!("color=c=black:s=1920x1080:r=24:d={seconds}");
     let mut child = match tokio::process::Command::new(resolve_runtime_binary("ffmpeg"))
         .args([
@@ -43,6 +45,8 @@ pub async fn write_dummy_source(directory: &Path, target_path: &Path, seconds: u
             "-b:a",
             "128k",
             "-shortest",
+            "-f",
+            "matroska",
             &partial.display().to_string(),
         ])
         .stdin(std::process::Stdio::null())
@@ -67,7 +71,15 @@ pub async fn write_dummy_source(directory: &Path, target_path: &Path, seconds: u
         match tokio::time::timeout(std::time::Duration::from_millis(200), child.wait()).await {
             Ok(Ok(status)) if status.success() => break,
             Ok(Ok(status)) => {
-                eprintln!("[Pandora] job {job_id} dummy source exited {status}");
+                let mut stderr = String::new();
+                if let Some(mut pipe) = child.stderr.take() {
+                    use tokio::io::AsyncReadExt;
+                    let _ = pipe.read_to_string(&mut stderr).await;
+                }
+                eprintln!(
+                    "[Pandora] job {job_id} dummy source exited {status}: {}",
+                    stderr.trim()
+                );
                 let _ = tokio::fs::remove_file(&partial).await;
                 return ToolResult::Fail;
             }
