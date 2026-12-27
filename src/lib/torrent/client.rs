@@ -9,6 +9,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant, sleep, sleep_until};
 
 use super::error::{Result, TorrentError};
+use super::extra_trackers::{append_extra_trackers, load_extra_trackers};
 use super::metainfo::{Magnet, Metainfo, TorrentFile};
 use super::peer::{
     CompletedPiece, MEMORY_UNIT, PeerSettings, PieceScheduler, download_from_peer, fetch_metadata,
@@ -93,6 +94,8 @@ pub struct ClientConfig {
     pub metadata_size_limit: usize,
     pub memory_buffer_bytes: usize,
     pub tracker_rounds: usize,
+    // Appended to public torrents and magnets. Empty in Default so unit tests stay on local trackers.
+    pub extra_trackers: Vec<String>,
 }
 
 impl Default for ClientConfig {
@@ -110,6 +113,7 @@ impl Default for ClientConfig {
             metadata_size_limit: 8 * 1024 * 1024,
             memory_buffer_bytes: 128 * 1024 * 1024,
             tracker_rounds: DEFAULT_TRACKER_ROUNDS,
+            extra_trackers: Vec::new(),
         }
     }
 }
@@ -142,6 +146,7 @@ impl ClientConfig {
             usize::try_from(4_294_967_296u64).unwrap_or(usize::MAX),
         )?;
         config.tracker_rounds = env_usize("PNP2P_TRACKER_ROUNDS", config.tracker_rounds, 1, 20)?;
+        config.extra_trackers = load_extra_trackers()?;
         Ok(config)
     }
 }
@@ -776,7 +781,10 @@ impl TorrentClient {
                         "torrent file exceeds the 64 MiB limit",
                     ));
                 }
-                Ok((Metainfo::from_torrent_bytes(&bytes)?, Vec::new()))
+                Ok((
+                    self.with_extra_trackers(Metainfo::from_torrent_bytes(&bytes)?),
+                    Vec::new(),
+                ))
             }
             TorrentSource::Bytes(bytes) => {
                 if bytes.len() > MAX_TORRENT_FILE_SIZE {
@@ -784,7 +792,10 @@ impl TorrentClient {
                         "torrent bytes exceed the 64 MiB limit",
                     ));
                 }
-                Ok((Metainfo::from_torrent_bytes(bytes)?, Vec::new()))
+                Ok((
+                    self.with_extra_trackers(Metainfo::from_torrent_bytes(bytes)?),
+                    Vec::new(),
+                ))
             }
             TorrentSource::Magnet(value) => self.resolve_magnet(value, cancel).await,
         }
@@ -796,6 +807,10 @@ impl TorrentClient {
         cancel: watch::Receiver<bool>,
     ) -> Result<(Metainfo, Vec<SocketAddr>)> {
         let magnet = Magnet::parse(value)?;
+        // The private flag is unknown until metadata arrives, so the lookup may still contact
+        // public extras. A private torrent then keeps only the magnet's own trackers.
+        let mut announce_trackers = magnet.trackers.clone();
+        append_extra_trackers(&mut announce_trackers, &self.config.extra_trackers, false);
         let mut errors = Vec::new();
         for round in 0..self.config.tracker_rounds {
             if *cancel.borrow() {
@@ -809,7 +824,7 @@ impl TorrentClient {
             }
             let mut peers = match self
                 .trackers
-                .announce_all(&magnet.trackers, magnet.info_hash, 1)
+                .announce_all(&announce_trackers, magnet.info_hash, 1)
                 .await
             {
                 Ok(peers) => peers,
@@ -828,7 +843,7 @@ impl TorrentClient {
             {
                 Ok((metadata, metadata_peer)) => {
                     prioritize_peer(&mut peers, metadata_peer);
-                    return Ok((metadata, peers));
+                    return Ok((self.with_extra_trackers(metadata), peers));
                 }
                 Err(error) => errors.push(error.to_string()),
             }
@@ -907,6 +922,15 @@ impl TorrentClient {
                     .join("; "),
             )
         })
+    }
+
+    fn with_extra_trackers(&self, mut metainfo: Metainfo) -> Metainfo {
+        append_extra_trackers(
+            &mut metainfo.trackers,
+            &self.config.extra_trackers,
+            metainfo.private,
+        );
+        metainfo
     }
 
     fn peer_settings(&self) -> PeerSettings {

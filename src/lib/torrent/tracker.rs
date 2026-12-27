@@ -14,6 +14,9 @@ use super::proxy::{ProxyConfig, ProxyKind, SocksUdp};
 
 const MAX_TRACKER_RESPONSE: usize = 4 * 1024 * 1024;
 const TRACKER_PEER_GRACE: Duration = Duration::from_millis(300);
+// Public torrents keep their own trackers and then the extra public list, so the old cap of 64
+// would drop the extras that actually find peers.
+const MAX_ANNOUNCE_TRACKERS: usize = 256;
 
 #[derive(Clone)]
 pub(crate) struct TrackerClient {
@@ -62,7 +65,7 @@ impl TrackerClient {
             ));
         }
         let mut tasks = JoinSet::new();
-        for tracker in trackers.iter().take(64).cloned() {
+        for tracker in trackers.iter().take(MAX_ANNOUNCE_TRACKERS).cloned() {
             let client = self.clone();
             tasks.spawn(async move { client.announce(&tracker, info_hash, left).await });
         }

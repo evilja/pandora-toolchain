@@ -1,6 +1,7 @@
 mod bencode;
 mod client;
 mod error;
+mod extra_trackers;
 mod metainfo;
 mod peer;
 mod proxy;
