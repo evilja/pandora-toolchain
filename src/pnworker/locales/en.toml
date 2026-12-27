@@ -1344,137 +1344,137 @@ text = "This command requires Witch rank (4)."
 args = 0
 
 [PNW_HELP]
-text = "PNwatcher (Witch):\ndlcache @job/<id>|@nyaa/<id> — drop the input cache\napcache @job/<id>|@nyaa/<id> — download and cache only\nkill @job/<id>|/nx/eq|/nx/pq — cancel like ❌\nbenchmark [/nx/eq|/nx/pq] — or reply to the job message\ndld <job|/nx> /host/dr|by|vo|lu — skip or stop that host\nprohibit|allow /u/<id>|/s/<id>\ncollect <job|/nx> — attach the job subtitle\nleave /snx|/s/<id>\ni /u/<id>|/s/<id>|/b\nlightsout — delete these commands and answer in DMs\nh — this list"
+text = "dlcache @job|@nyaa\napcache @job|@nyaa\nkill @job|/nx/eq|/nx/pq\nbenchmark [/nx]\ndld <job|/nx> /host/dr|by|vo|lu\nprohibit|allow /u|/s\ncollect <job|/nx>\nleave /snx|/s\ni /u|/s|/b\nlightsout\nh"
 args = 0
 
 [PNW_UNKNOWN]
-text = "Unknown PNwatcher command `{}`. Use `h` for the list."
+text = "? {}"
 args = 1
 
 [PNW_BAD_TARGET]
-text = "Use `@job/<id>`, `@nyaa/<id>`, `/nx/eq`, or `/nx/pq`."
+text = "@job @nyaa /nx"
 args = 0
 
 [PNW_CACHE_DROPPED]
-text = "Removed {} cache entries for `{}`."
+text = "dropped {} {}"
 args = 2
 
 [PNW_CACHE_NONE]
-text = "No input cache matched `{}`."
+text = "none {}"
 args = 1
 
 [PNW_CACHE_STARTED]
-text = "Downloading `{}` into the input cache…"
+text = "caching {}"
 args = 1
 
 [PNW_CACHE_DONE]
-text = "Cached {} file(s) from `{}`."
+text = "cached {} {}"
 args = 2
 
 [PNW_CACHE_FAIL]
-text = "Cache download failed: {}"
+text = "fail {}"
 args = 1
 
 [PNW_KILLED]
-text = "Cancel requested for job `{}`."
+text = "killed {}"
 args = 1
 
 [PNW_KILL_FAIL]
-text = "The worker queue did not accept the cancel."
+text = "kill fail"
 args = 0
 
 [PNW_BENCHMARK]
-text = "Job `{}` ({})\nDownload: {}\nEncode: {}\nUpload: {}"
+text = "{} {}\ndl {}\nenc {}\nul {}"
 args = 5
 
 [PNW_BENCHMARK_NEED_REPLY]
-text = "Reply to the job message, or pass `/nx/eq` or `/nx/pq`."
+text = "reply or /nx"
 args = 0
 
 [PNW_HOST_BAD]
-text = "Use `/host/dr`, `/host/by`, `/host/vo`, or `/host/lu`."
+text = "/host/dr|by|vo|lu"
 args = 0
 
 [PNW_HOST_SKIPPED]
-text = "{} will not be uploaded for job `{}`. A running upload of that host is stopped."
+text = "skip {} {}"
 args = 2
 
 [PNW_HOST_FAIL]
-text = "Could not skip that host: {}"
+text = "skip fail {}"
 args = 1
 
 [PNW_BAD_SUBJECT]
-text = "Use `/u/<id>` or `/s/<id>`."
+text = "/u /s"
 args = 0
 
 [PNW_PROHIBITED_USER]
-text = "User `{}` can no longer use the bot."
+text = "prohibited {}"
 args = 1
 
 [PNW_ALLOWED_USER]
-text = "User `{}` can use the bot again."
+text = "allowed {}"
 args = 1
 
 [PNW_PROHIBITED_SERVER]
-text = "Server `{}` can no longer use the bot."
+text = "prohibited {}"
 args = 1
 
 [PNW_ALLOWED_SERVER]
-text = "Server `{}` can use the bot again."
+text = "allowed {}"
 args = 1
 
 [PNW_STORE_FAIL]
-text = "Could not update PNwatcher state: {}"
+text = "fail {}"
 args = 1
 
 [PNW_COLLECT_MISSING]
-text = "Job `{}` has no subtitle file on disk."
+text = "no subs {}"
 args = 1
 
 [PNW_BAD_SERVER]
-text = "Use `/snx` or `/s/<id>`."
+text = "/snx /s"
 args = 0
 
 [PNW_LEFT]
-text = "Left server `{}`."
+text = "left {}"
 args = 1
 
 [PNW_LEAVE_FAIL]
-text = "Could not leave that server: {}"
+text = "leave fail {}"
 args = 1
 
 [PNW_BAD_INFO]
-text = "Use `/u/<id>`, `/s/<id>`, or `/b`."
+text = "/u /s /b"
 args = 0
 
 [PNW_INFO_USER]
-text = "User `{}`\nEncodes: {}\nPermission: {}"
+text = "{} {} {}"
 args = 3
 
 [PNW_INFO_SERVER]
-text = "Server `{}`\nPermitted people in the server: {}"
+text = "{} {}"
 args = 2
 
 [PNW_INFO_BOT]
-text = "Successful encodes: {}\nUptime: {}"
+text = "{} {}"
 args = 2
 
 [PNW_LIGHTS_ON]
-text = "Lights out: PNwatcher commands are deleted and answers go to DMs."
+text = "lights out"
 args = 0
 
 [PNW_LIGHTS_OFF]
-text = "Lights on: PNwatcher answers in the channel again."
+text = "lights on"
 args = 0
 
 [PNW_BLOCKED]
-text = "This bot is not available here."
+text = "blocked"
 args = 0
 
 [PNW_NO_JOB]
-text = "No job `{}`."
+text = "no job {}"
 args = 1
 
 [PNW_NO_CHANNEL_JOB]
-text = "No matching job in this channel."
+text = "no job"
 args = 0

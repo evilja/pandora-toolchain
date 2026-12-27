@@ -1344,137 +1344,137 @@ text = "このコマンドにはWitchランク（4）が必要です。"
 args = 0
 
 [PNW_HELP]
-text = "PNwatcher (Witch):\ndlcache @job/<id>|@nyaa/<id> — 入力キャッシュを削除\napcache @job/<id>|@nyaa/<id> — ダウンロードしてキャッシュのみ\nkill @job/<id>|/nx/eq|/nx/pq — ❌ と同じキャンセル\nbenchmark [/nx/eq|/nx/pq] — またはジョブメッセージへ返信\ndld <job|/nx> /host/dr|by|vo|lu — そのホストへのアップロードを止める\nprohibit|allow /u/<id>|/s/<id>\ncollect <job|/nx> — ジョブの字幕を添付\nleave /snx|/s/<id>\ni /u/<id>|/s/<id>|/b\nlightsout — コマンドを消し、返信をDMへ\nh — この一覧"
+text = "dlcache @job|@nyaa\napcache @job|@nyaa\nkill @job|/nx/eq|/nx/pq\nbenchmark [/nx]\ndld <job|/nx> /host/dr|by|vo|lu\nprohibit|allow /u|/s\ncollect <job|/nx>\nleave /snx|/s\ni /u|/s|/b\nlightsout\nh"
 args = 0
 
 [PNW_UNKNOWN]
-text = "不明なPNwatcherコマンド `{}`。一覧は `h`。"
+text = "? {}"
 args = 1
 
 [PNW_BAD_TARGET]
-text = "`@job/<id>`、`@nyaa/<id>`、`/nx/eq`、`/nx/pq` を使ってください。"
+text = "@job @nyaa /nx"
 args = 0
 
 [PNW_CACHE_DROPPED]
-text = "{} 件のキャッシュを `{}` から削除しました。"
+text = "dropped {} {}"
 args = 2
 
 [PNW_CACHE_NONE]
-text = "`{}` に一致する入力キャッシュはありません。"
+text = "none {}"
 args = 1
 
 [PNW_CACHE_STARTED]
-text = "`{}` を入力キャッシュへダウンロードしています…"
+text = "caching {}"
 args = 1
 
 [PNW_CACHE_DONE]
-text = "{} 件を `{}` からキャッシュしました。"
+text = "cached {} {}"
 args = 2
 
 [PNW_CACHE_FAIL]
-text = "キャッシュ用ダウンロードに失敗しました: {}"
+text = "fail {}"
 args = 1
 
 [PNW_KILLED]
-text = "ジョブ `{}` のキャンセルを要求しました。"
+text = "killed {}"
 args = 1
 
 [PNW_KILL_FAIL]
-text = "ワーカーキューがキャンセルを受け付けませんでした。"
+text = "kill fail"
 args = 0
 
 [PNW_BENCHMARK]
-text = "ジョブ `{}` ({})\nダウンロード: {}\nエンコード: {}\nアップロード: {}"
+text = "{} {}\ndl {}\nenc {}\nul {}"
 args = 5
 
 [PNW_BENCHMARK_NEED_REPLY]
-text = "ジョブメッセージに返信するか、`/nx/eq` か `/nx/pq` を指定してください。"
+text = "reply or /nx"
 args = 0
 
 [PNW_HOST_BAD]
-text = "`/host/dr`、`/host/by`、`/host/vo`、`/host/lu` を使ってください。"
+text = "/host/dr|by|vo|lu"
 args = 0
 
 [PNW_HOST_SKIPPED]
-text = "{} へはジョブ `{}` をアップロードしません。進行中のそのホストのアップロードは停止します。"
+text = "skip {} {}"
 args = 2
 
 [PNW_HOST_FAIL]
-text = "そのホストをスキップできませんでした: {}"
+text = "skip fail {}"
 args = 1
 
 [PNW_BAD_SUBJECT]
-text = "`/u/<id>` または `/s/<id>` を使ってください。"
+text = "/u /s"
 args = 0
 
 [PNW_PROHIBITED_USER]
-text = "ユーザー `{}` はボットを使えなくなりました。"
+text = "prohibited {}"
 args = 1
 
 [PNW_ALLOWED_USER]
-text = "ユーザー `{}` は再びボットを使えます。"
+text = "allowed {}"
 args = 1
 
 [PNW_PROHIBITED_SERVER]
-text = "サーバー `{}` はボットを使えなくなりました。"
+text = "prohibited {}"
 args = 1
 
 [PNW_ALLOWED_SERVER]
-text = "サーバー `{}` は再びボットを使えます。"
+text = "allowed {}"
 args = 1
 
 [PNW_STORE_FAIL]
-text = "PNwatcherの状態を更新できませんでした: {}"
+text = "fail {}"
 args = 1
 
 [PNW_COLLECT_MISSING]
-text = "ジョブ `{}` の字幕ファイルがディスクにありません。"
+text = "no subs {}"
 args = 1
 
 [PNW_BAD_SERVER]
-text = "`/snx` または `/s/<id>` を使ってください。"
+text = "/snx /s"
 args = 0
 
 [PNW_LEFT]
-text = "サーバー `{}` から退出しました。"
+text = "left {}"
 args = 1
 
 [PNW_LEAVE_FAIL]
-text = "そのサーバーから退出できませんでした: {}"
+text = "leave fail {}"
 args = 1
 
 [PNW_BAD_INFO]
-text = "`/u/<id>`、`/s/<id>`、`/b` を使ってください。"
+text = "/u /s /b"
 args = 0
 
 [PNW_INFO_USER]
-text = "ユーザー `{}`\nエンコード数: {}\n権限: {}"
+text = "{} {} {}"
 args = 3
 
 [PNW_INFO_SERVER]
-text = "サーバー `{}`\nサーバー内の許可済み人数: {}"
+text = "{} {}"
 args = 2
 
 [PNW_INFO_BOT]
-text = "成功したエンコード: {}\n稼働時間: {}"
+text = "{} {}"
 args = 2
 
 [PNW_LIGHTS_ON]
-text = "消灯: PNwatcherコマンドは削除され、返信はDMへ送られます。"
+text = "lights out"
 args = 0
 
 [PNW_LIGHTS_OFF]
-text = "点灯: PNwatcherは再びチャンネルで返信します。"
+text = "lights on"
 args = 0
 
 [PNW_BLOCKED]
-text = "このボットはここでは使えません。"
+text = "blocked"
 args = 0
 
 [PNW_NO_JOB]
-text = "ジョブ `{}` はありません。"
+text = "no job {}"
 args = 1
 
 [PNW_NO_CHANNEL_JOB]
-text = "このチャンネルに一致するジョブはありません。"
+text = "no job"
 args = 0

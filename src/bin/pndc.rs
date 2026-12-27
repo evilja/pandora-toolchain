@@ -2463,12 +2463,11 @@ impl EventHandler for Handler {
         if let Interaction::Command(mut command) = interaction {
             if user_blocked_from_bot(command.user.id.get(), command.guild_id) {
                 println!("[gate] BLOCKED_PROHIBIT user={} cmd={}", command.user.id.get(), command.data.name.as_str());
-                let lang = read_lang(command.guild_id);
                 or_report(command.create_response(&ctx, CreateInteractionResponse::Message(
                     CreateInteractionResponseMessage::new()
                         .content(pandora_toolchain::pnworker::messages::get_message(
                             pandora_toolchain::pnworker::messages::PNW_BLOCKED,
-                            &lang,
+                            "en",
                         ))
                         .ephemeral(true)
                 )).await, "reply", &command);

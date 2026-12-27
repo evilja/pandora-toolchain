@@ -28,7 +28,7 @@ pub async fn handle_pnwatcher_message(
     if lightsout {
         let _ = msg.delete(ctx).await;
     }
-    let lang = read_lang(msg.guild_id);
+    let lang = "en";
     let mut parts = rest.split_whitespace();
     let Some(command) = parts.next() else {
         reply(ctx, msg, lightsout, &get_message(PNW_HELP, &lang)).await;

@@ -269,3 +269,139 @@ args = 0
 [PRESET_COPY]
 text = "Video copy with mixed AAC audio"
 args = 0
+
+[PNW_HELP]
+text = "PNwatcher (Witch):\ndlcache @job/<id>|@nyaa/<id> — drop the input cache\napcache @job/<id>|@nyaa/<id> — download and cache only\nkill @job/<id>|/nx/eq|/nx/pq — cancel like ❌\nbenchmark [/nx/eq|/nx/pq] — or reply to the job message\ndld <job|/nx> /host/dr|by|vo|lu — skip or stop that host\nprohibit|allow /u/<id>|/s/<id>\ncollect <job|/nx> — attach the job subtitle\nleave /snx|/s/<id>\ni /u/<id>|/s/<id>|/b\nlightsout — delete these commands and answer in DMs\nh — this list"
+args = 0
+
+[PNW_UNKNOWN]
+text = "Unknown PNwatcher command `{}`. Use `h` for the list."
+args = 1
+
+[PNW_BAD_TARGET]
+text = "Use `@job/<id>`, `@nyaa/<id>`, `/nx/eq`, or `/nx/pq`."
+args = 0
+
+[PNW_CACHE_DROPPED]
+text = "Removed {} cache entries for `{}`."
+args = 2
+
+[PNW_CACHE_NONE]
+text = "No input cache matched `{}`."
+args = 1
+
+[PNW_CACHE_STARTED]
+text = "Downloading `{}` into the input cache…"
+args = 1
+
+[PNW_CACHE_DONE]
+text = "Cached {} file(s) from `{}`."
+args = 2
+
+[PNW_CACHE_FAIL]
+text = "Cache download failed: {}"
+args = 1
+
+[PNW_KILLED]
+text = "Cancel requested for job `{}`."
+args = 1
+
+[PNW_KILL_FAIL]
+text = "The worker queue did not accept the cancel."
+args = 0
+
+[PNW_BENCHMARK]
+text = "Job `{}` ({})\nDownload: {}\nEncode: {}\nUpload: {}"
+args = 5
+
+[PNW_BENCHMARK_NEED_REPLY]
+text = "Reply to the job message, or pass `/nx/eq` or `/nx/pq`."
+args = 0
+
+[PNW_HOST_BAD]
+text = "Use `/host/dr`, `/host/by`, `/host/vo`, or `/host/lu`."
+args = 0
+
+[PNW_HOST_SKIPPED]
+text = "{} will not be uploaded for job `{}`. A running upload of that host is stopped."
+args = 2
+
+[PNW_HOST_FAIL]
+text = "Could not skip that host: {}"
+args = 1
+
+[PNW_BAD_SUBJECT]
+text = "Use `/u/<id>` or `/s/<id>`."
+args = 0
+
+[PNW_PROHIBITED_USER]
+text = "User `{}` can no longer use the bot."
+args = 1
+
+[PNW_ALLOWED_USER]
+text = "User `{}` can use the bot again."
+args = 1
+
+[PNW_PROHIBITED_SERVER]
+text = "Server `{}` can no longer use the bot."
+args = 1
+
+[PNW_ALLOWED_SERVER]
+text = "Server `{}` can use the bot again."
+args = 1
+
+[PNW_STORE_FAIL]
+text = "Could not update PNwatcher state: {}"
+args = 1
+
+[PNW_COLLECT_MISSING]
+text = "Job `{}` has no subtitle file on disk."
+args = 1
+
+[PNW_BAD_SERVER]
+text = "Use `/snx` or `/s/<id>`."
+args = 0
+
+[PNW_LEFT]
+text = "Left server `{}`."
+args = 1
+
+[PNW_LEAVE_FAIL]
+text = "Could not leave that server: {}"
+args = 1
+
+[PNW_BAD_INFO]
+text = "Use `/u/<id>`, `/s/<id>`, or `/b`."
+args = 0
+
+[PNW_INFO_USER]
+text = "User `{}`\nEncodes: {}\nPermission: {}"
+args = 3
+
+[PNW_INFO_SERVER]
+text = "Server `{}`\nPermitted people in the server: {}"
+args = 2
+
+[PNW_INFO_BOT]
+text = "Successful encodes: {}\nUptime: {}"
+args = 2
+
+[PNW_LIGHTS_ON]
+text = "Lights out: PNwatcher commands are deleted and answers go to DMs."
+args = 0
+
+[PNW_LIGHTS_OFF]
+text = "Lights on: PNwatcher answers in the channel again."
+args = 0
+
+[PNW_BLOCKED]
+text = "This bot is not available here."
+args = 0
+
+[PNW_NO_JOB]
+text = "No job `{}`."
+args = 1
+
+[PNW_NO_CHANNEL_JOB]
+text = "No matching job in this channel."
+args = 0

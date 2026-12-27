@@ -1344,137 +1344,137 @@ text = "Bu komut Witch (4) yetkisi gerektirir."
 args = 0
 
 [PNW_HELP]
-text = "PNwatcher (Witch):\ndlcache @job/<id>|@nyaa/<id> — girdi önbelleğini sil\napcache @job/<id>|@nyaa/<id> — yalnızca indir ve önbelleğe al\nkill @job/<id>|/nx/eq|/nx/pq — ❌ gibi iptal et\nbenchmark [/nx/eq|/nx/pq] — veya iş mesajını yanıtla\ndld <iş|/nx> /host/dr|by|vo|lu — o sunucuya yüklemeyi kes\nprohibit|allow /u/<id>|/s/<id>\ncollect <iş|/nx> — işin altyazısını ekle\nleave /snx|/s/<id>\ni /u/<id>|/s/<id>|/b\nlightsout — komutları sil ve yanıtlari DM'den ver\nh — bu liste"
+text = "dlcache @job|@nyaa\napcache @job|@nyaa\nkill @job|/nx/eq|/nx/pq\nbenchmark [/nx]\ndld <job|/nx> /host/dr|by|vo|lu\nprohibit|allow /u|/s\ncollect <job|/nx>\nleave /snx|/s\ni /u|/s|/b\nlightsout\nh"
 args = 0
 
 [PNW_UNKNOWN]
-text = "Bilinmeyen PNwatcher komutu `{}`. Liste için `h` kullanın."
+text = "? {}"
 args = 1
 
 [PNW_BAD_TARGET]
-text = "`@job/<id>`, `@nyaa/<id>`, `/nx/eq` veya `/nx/pq` kullanın."
+text = "@job @nyaa /nx"
 args = 0
 
 [PNW_CACHE_DROPPED]
-text = "{} önbellek girdisi `{}` için silindi."
+text = "dropped {} {}"
 args = 2
 
 [PNW_CACHE_NONE]
-text = "`{}` ile eşleşen girdi önbelleği yok."
+text = "none {}"
 args = 1
 
 [PNW_CACHE_STARTED]
-text = "`{}` girdi önbelleğine indiriliyor…"
+text = "caching {}"
 args = 1
 
 [PNW_CACHE_DONE]
-text = "{} dosya `{}` kaynağından önbelleğe alındı."
+text = "cached {} {}"
 args = 2
 
 [PNW_CACHE_FAIL]
-text = "Önbellek indirmesi başarısız: {}"
+text = "fail {}"
 args = 1
 
 [PNW_KILLED]
-text = "`{}` işi için iptal istendi."
+text = "killed {}"
 args = 1
 
 [PNW_KILL_FAIL]
-text = "İşçi kuyruğu iptali kabul etmedi."
+text = "kill fail"
 args = 0
 
 [PNW_BENCHMARK]
-text = "İş `{}` ({})\nİndirme: {}\nEncode: {}\nYükleme: {}"
+text = "{} {}\ndl {}\nenc {}\nul {}"
 args = 5
 
 [PNW_BENCHMARK_NEED_REPLY]
-text = "İş mesajını yanıtlayın veya `/nx/eq` ya da `/nx/pq` verin."
+text = "reply or /nx"
 args = 0
 
 [PNW_HOST_BAD]
-text = "`/host/dr`, `/host/by`, `/host/vo` veya `/host/lu` kullanın."
+text = "/host/dr|by|vo|lu"
 args = 0
 
 [PNW_HOST_SKIPPED]
-text = "{} , iş `{}` için yüklenmeyecek. O sunucunun süren yüklemesi durdurulur."
+text = "skip {} {}"
 args = 2
 
 [PNW_HOST_FAIL]
-text = "O sunucu atlanamadı: {}"
+text = "skip fail {}"
 args = 1
 
 [PNW_BAD_SUBJECT]
-text = "`/u/<id>` veya `/s/<id>` kullanın."
+text = "/u /s"
 args = 0
 
 [PNW_PROHIBITED_USER]
-text = "`{}` kullanıcısı artık botu kullanamaz."
+text = "prohibited {}"
 args = 1
 
 [PNW_ALLOWED_USER]
-text = "`{}` kullanıcısı botu yeniden kullanabilir."
+text = "allowed {}"
 args = 1
 
 [PNW_PROHIBITED_SERVER]
-text = "`{}` sunucusu artık botu kullanamaz."
+text = "prohibited {}"
 args = 1
 
 [PNW_ALLOWED_SERVER]
-text = "`{}` sunucusu botu yeniden kullanabilir."
+text = "allowed {}"
 args = 1
 
 [PNW_STORE_FAIL]
-text = "PNwatcher durumu güncellenemedi: {}"
+text = "fail {}"
 args = 1
 
 [PNW_COLLECT_MISSING]
-text = "`{}` işinin diskte altyazı dosyası yok."
+text = "no subs {}"
 args = 1
 
 [PNW_BAD_SERVER]
-text = "`/snx` veya `/s/<id>` kullanın."
+text = "/snx /s"
 args = 0
 
 [PNW_LEFT]
-text = "`{}` sunucusundan çıkıldı."
+text = "left {}"
 args = 1
 
 [PNW_LEAVE_FAIL]
-text = "O sunucudan çıkılamadı: {}"
+text = "leave fail {}"
 args = 1
 
 [PNW_BAD_INFO]
-text = "`/u/<id>`, `/s/<id>` veya `/b` kullanın."
+text = "/u /s /b"
 args = 0
 
 [PNW_INFO_USER]
-text = "Kullanıcı `{}`\nEncode: {}\nYetki: {}"
+text = "{} {} {}"
 args = 3
 
 [PNW_INFO_SERVER]
-text = "Sunucu `{}`\nSunucudaki izinli kişi: {}"
+text = "{} {}"
 args = 2
 
 [PNW_INFO_BOT]
-text = "Başarılı encode: {}\nÇalışma süresi: {}"
+text = "{} {}"
 args = 2
 
 [PNW_LIGHTS_ON]
-text = "Işıklar kapalı: PNwatcher komutları silinir ve yanıtlar DM'ye gider."
+text = "lights out"
 args = 0
 
 [PNW_LIGHTS_OFF]
-text = "Işıklar açık: PNwatcher yeniden kanalda yanıtlar."
+text = "lights on"
 args = 0
 
 [PNW_BLOCKED]
-text = "Bu bot burada kullanılamaz."
+text = "blocked"
 args = 0
 
 [PNW_NO_JOB]
-text = "`{}` işi yok."
+text = "no job {}"
 args = 1
 
 [PNW_NO_CHANNEL_JOB]
-text = "Bu kanalda eşleşen iş yok."
+text = "no job"
 args = 0
