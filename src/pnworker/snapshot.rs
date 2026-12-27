@@ -75,6 +75,40 @@ pub fn current() -> Option<Value> {
     cell().read().ok().and_then(|guard| guard.clone())
 }
 
+// Live queue jobs whose Discord channel is one of `channel_ids`, oldest first. PNwatcher `/nx`
+// reads this as well as the jobs table: a thread command still has to see the parent channel's
+// encode, and a row whose stored channel drifted must not hide a job the worker is still running.
+pub fn job_ids_in_channels(channel_ids: &[u64], ongoing_only: bool) -> Vec<u64> {
+    current()
+        .as_ref()
+        .map(|snapshot| job_ids_in_channels_from(snapshot, channel_ids, ongoing_only))
+        .unwrap_or_default()
+}
+
+fn job_ids_in_channels_from(snapshot: &Value, channel_ids: &[u64], ongoing_only: bool) -> Vec<u64> {
+    let Some(queue) = snapshot.get("queue").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut jobs = queue
+        .iter()
+        .filter_map(|job| {
+            let channel_id = job.get("channel_id")?.as_str()?.parse::<u64>().ok()?;
+            if !channel_ids.contains(&channel_id) {
+                return None;
+            }
+            let stage = job.get("stage").and_then(Value::as_str).unwrap_or("");
+            if ongoing_only && matches!(stage, "Uploaded" | "Failed" | "Declined" | "Cancelled") {
+                return None;
+            }
+            let job_id = job.get("job_id")?.as_str()?.parse::<u64>().ok()?;
+            let age = job.get("secs_since_request").and_then(Value::as_u64).unwrap_or(0);
+            Some((age, job_id))
+        })
+        .collect::<Vec<_>>();
+    jobs.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(&right.1)));
+    jobs.into_iter().map(|(_, job_id)| job_id).collect()
+}
+
 // The public capacity view deliberately contains only aggregate counts. The full snapshot keeps
 // node names, builds, encoder identities and queue rows behind the PNwitch gate.
 pub fn summary() -> Option<Value> {
@@ -241,4 +275,25 @@ fn unix_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn channel_jobs_keep_the_parent_and_drop_finished_rows() {
+        let snapshot = json!({
+            "queue": [
+                {"job_id": "30", "channel_id": "9", "stage": "Uploading", "secs_since_request": 10},
+                {"job_id": "10", "channel_id": "9", "stage": "Encoding", "secs_since_request": 40},
+                {"job_id": "20", "channel_id": "8", "stage": "Encoding", "secs_since_request": 20},
+                {"job_id": "40", "channel_id": "9", "stage": "Uploaded", "secs_since_request": 50}
+            ]
+        });
+        assert_eq!(job_ids_in_channels_from(&snapshot, &[9], true), vec![10, 30]);
+        assert_eq!(job_ids_in_channels_from(&snapshot, &[9, 8], true), vec![10, 20, 30]);
+        assert_eq!(job_ids_in_channels_from(&snapshot, &[9], false), vec![40, 10, 30]);
+    }
 }

@@ -47,9 +47,9 @@ pub async fn handle_pnwatcher_message(
     let text = match command.as_str() {
         "h" | "help" => get_message(PNW_HELP, &lang),
         "dlcache" => cmd_dlcache(&args, &lang).await,
-        "kill" => cmd_kill(msg, tx, &args, &lang).await,
+        "kill" => cmd_kill(ctx, msg, tx, &args, &lang).await,
         "benchmark" => cmd_benchmark(ctx, msg, &args, &lang).await,
-        "dld" => cmd_dld(msg, &args, &lang).await,
+        "dld" => cmd_dld(ctx, msg, &args, &lang).await,
         "prohibit" => cmd_prohibit(&args, true, &lang),
         "allow" => cmd_prohibit(&args, false, &lang),
         "leave" => cmd_leave(ctx, msg, &args, &lang).await,
@@ -123,14 +123,14 @@ async fn cmd_apcache(ctx: &Context, msg: &Message, lightsout: bool, args: &[&str
     });
 }
 
-async fn cmd_kill(msg: &Message, tx: &Sender<JobClass>, args: &[&str], lang: &str) -> String {
+async fn cmd_kill(ctx: &Context, msg: &Message, tx: &Sender<JobClass>, args: &[&str], lang: &str) -> String {
     let Some(target) = args.first().and_then(|token| parse_target(token)) else {
         return get_message(PNW_BAD_TARGET, lang);
     };
     if matches!(target, Target::Nyaa(_)) {
         return get_message(PNW_BAD_TARGET, lang);
     }
-    let job = match resolve_job(target, msg.channel_id.get(), true, lang).await {
+    let job = match resolve_job(ctx, msg, target, true, lang).await {
         Ok(job) => job,
         Err(error) => return error,
     };
@@ -150,7 +150,7 @@ async fn cmd_kill(msg: &Message, tx: &Sender<JobClass>, args: &[&str], lang: &st
 
 async fn cmd_benchmark(ctx: &Context, msg: &Message, args: &[&str], lang: &str) -> String {
     let job = if let Some(target) = args.first().and_then(|token| parse_target(token)) {
-        match resolve_job(target, msg.channel_id.get(), false, lang).await {
+        match resolve_job(ctx, msg, target, false, lang).await {
             Ok(job) => job,
             Err(error) => return error,
         }
@@ -163,7 +163,7 @@ async fn cmd_benchmark(ctx: &Context, msg: &Message, args: &[&str], lang: &str) 
     format_benchmark(&job, lang)
 }
 
-async fn cmd_dld(msg: &Message, args: &[&str], lang: &str) -> String {
+async fn cmd_dld(ctx: &Context, msg: &Message, args: &[&str], lang: &str) -> String {
     let Some(target) = args.first().and_then(|token| parse_target(token)) else {
         return get_message(PNW_BAD_TARGET, lang);
     };
@@ -173,16 +173,11 @@ async fn cmd_dld(msg: &Message, args: &[&str], lang: &str) -> String {
     if matches!(target, Target::Nyaa(_)) {
         return get_message(PNW_BAD_TARGET, lang);
     }
-    let job = match resolve_job(target, msg.channel_id.get(), true, lang).await {
+    let job = match resolve_job(ctx, msg, target, true, lang).await {
         Ok(job) => job,
         Err(error) => return error,
     };
-    let directory = if job.directory.trim().is_empty() {
-        PathBuf::from("DB").join("work").join(job.job_id.to_string())
-    } else {
-        PathBuf::from(&job.directory)
-    };
-    if let Err(error) = pnwatcher::write_skip_host(&directory, host).await {
+    if let Err(error) = skip_job_host(&job, host).await {
         return format_message(PNW_HOST_FAIL, lang, &[error]);
     }
     format_message(
@@ -229,7 +224,7 @@ async fn cmd_collect(ctx: &Context, msg: &Message, lightsout: bool, args: &[&str
         reply(ctx, msg, lightsout, &get_message(PNW_BAD_TARGET, lang)).await;
         return;
     }
-    let job = match resolve_job(target, msg.channel_id.get(), false, lang).await {
+    let job = match resolve_job(ctx, msg, target, false, lang).await {
         Ok(job) => job,
         Err(error) => {
             reply(ctx, msg, lightsout, &error).await;
@@ -362,8 +357,9 @@ async fn resolve_source(target: Target, lang: &str) -> Result<(String, Option<u6
 }
 
 async fn resolve_job(
+    ctx: &Context,
+    msg: &Message,
     target: Target,
-    channel_id: u64,
     ongoing_only: bool,
     lang: &str,
 ) -> Result<JobRow, String> {
@@ -371,24 +367,175 @@ async fn resolve_job(
         Target::Job(id) => lookup_job(id, lang).await,
         Target::Nyaa(_) => Err(get_message(PNW_BAD_TARGET, lang)),
         Target::Next | Target::Last => {
-            let db = JobDb::new().await.map_err(|e| e.to_string())?;
-            let jobs = db
-                .get_channel_jobs(channel_id, ongoing_only)
-                .await
-                .map_err(|e| e.to_string())?;
-            let job = if matches!(target, Target::Next) {
-                jobs.first()
-            } else {
-                jobs.last()
-            };
-            job.cloned()
-                .ok_or_else(|| get_message(PNW_NO_CHANNEL_JOB, lang))
+            let jobs = channel_jobs(ctx, msg).await?;
+            let next = matches!(target, Target::Next);
+            let flags: Vec<bool> = jobs
+                .iter()
+                .map(|job| {
+                    if next {
+                        pnwatcher::job_unsent(job.archived, job.stage)
+                    } else {
+                        pnwatcher::job_open(job.archived, job.stage)
+                    }
+                })
+                .collect();
+            if let Some(index) = pnwatcher::pick_nx_index(&flags, next, ongoing_only) {
+                return Ok(jobs[index].clone());
+            }
+            if let Ok(job) = replied_job(ctx, msg, lang).await {
+                let open = pnwatcher::job_open(job.archived, job.stage);
+                let unsent = pnwatcher::job_unsent(job.archived, job.stage);
+                if (next && unsent) || (!next && (open || !ongoing_only)) {
+                    return Ok(job);
+                }
+            }
+            Err(get_message(PNW_NO_CHANNEL_JOB, lang))
         }
     }
 }
 
-async fn lookup_job(id: u64, lang: &str) -> Result<JobRow, String> {
+fn job_directory(job: &JobRow) -> PathBuf {
+    if job.directory.trim().is_empty() {
+        PathBuf::from("DB").join("work").join(job.job_id.to_string())
+    } else {
+        PathBuf::from(&job.directory)
+    }
+}
+
+async fn skip_job_host(job: &JobRow, host: pnwatcher::Host) -> Result<(), String> {
+    pnwatcher::write_skip_host(&job_directory(job), host).await?;
+    let Some(snapshot) = pandora_toolchain::pnworker::snapshot::current() else {
+        return Ok(());
+    };
+    let Some(queue) = snapshot.get("queue").and_then(|value| value.as_array()) else {
+        return Ok(());
+    };
+    let parent = job.job_id.to_string();
+    for child in queue {
+        if child.get("batch_parent").and_then(|value| value.as_str()) != Some(parent.as_str()) {
+            continue;
+        }
+        let Some(child_id) = child.get("job_id").and_then(|value| value.as_str()) else {
+            continue;
+        };
+        pnwatcher::write_skip_host(
+            &PathBuf::from("DB").join("work").join(child_id),
+            host,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn job_db() -> Result<JobDb, String> {
     let db = JobDb::new().await.map_err(|e| e.to_string())?;
+    db.init_schema().await.map_err(|e| e.to_string())?;
+    db.migrate().await.map_err(|e| e.to_string())?;
+    Ok(db)
+}
+
+async fn thread_parent(ctx: &Context, channel_id: u64) -> Option<u64> {
+    let channel = ctx.http.get_channel(channel_id.into()).await.ok()?;
+    match channel {
+        serenity::all::Channel::Guild(channel) if channel.thread_metadata.is_some() => {
+            channel.parent_id.map(|id| id.get())
+        }
+        _ => None,
+    }
+}
+
+async fn channel_jobs(ctx: &Context, msg: &Message) -> Result<Vec<JobRow>, String> {
+    let channel_id = msg.channel_id.get();
+    let mut roots = vec![channel_id];
+    if let Some(parent) = thread_parent(ctx, channel_id).await {
+        if !roots.contains(&parent) {
+            roots.push(parent);
+        }
+    }
+    let mut scope = roots.clone();
+    if let Some(guild_id) = msg.guild_id {
+        if let Ok(active) = ctx.http.get_guild_active_threads(guild_id).await {
+            for thread in active.threads {
+                let Some(parent) = thread.parent_id.map(|id| id.get()) else {
+                    continue;
+                };
+                if roots.contains(&parent) && !scope.contains(&thread.id.get()) {
+                    scope.push(thread.id.get());
+                }
+            }
+        }
+    }
+    let db = job_db().await?;
+    let mut jobs = Vec::new();
+    for id in &scope {
+        for job in db
+            .get_channel_jobs(*id, false)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            push_job(&mut jobs, job);
+        }
+    }
+    // A thread the active-thread list missed still belongs here when its parent is this channel.
+    let mut parents = std::collections::HashMap::new();
+    for job in db.get_recent_jobs(200).await.map_err(|e| e.to_string())? {
+        if job_in_scope(ctx, job.channel_id as u64, &roots, &scope, &mut parents).await {
+            push_job(&mut jobs, job);
+        }
+    }
+    if let Some(snapshot) = pandora_toolchain::pnworker::snapshot::current() {
+        if let Some(queue) = snapshot.get("queue").and_then(|value| value.as_array()) {
+            for item in queue {
+                let Some(job_id) = item.get("job_id").and_then(|value| value.as_str()).and_then(|value| value.parse::<u64>().ok()) else {
+                    continue;
+                };
+                if jobs.iter().any(|seen| seen.job_id as u64 == job_id) {
+                    continue;
+                }
+                let Some(job_channel) = item.get("channel_id").and_then(|value| value.as_str()).and_then(|value| value.parse::<u64>().ok()) else {
+                    continue;
+                };
+                if !job_in_scope(ctx, job_channel, &roots, &scope, &mut parents).await {
+                    continue;
+                }
+                if let Some(job) = db.get_job(job_id).await.map_err(|e| e.to_string())? {
+                    push_job(&mut jobs, job);
+                }
+            }
+        }
+    }
+    jobs.sort_by(|left, right| left.requested_at.cmp(&right.requested_at).then(left.job_id.cmp(&right.job_id)));
+    Ok(jobs)
+}
+
+fn push_job(jobs: &mut Vec<JobRow>, job: JobRow) {
+    if !jobs.iter().any(|seen| seen.job_id == job.job_id) {
+        jobs.push(job);
+    }
+}
+
+async fn job_in_scope(
+    ctx: &Context,
+    channel_id: u64,
+    roots: &[u64],
+    scope: &[u64],
+    parents: &mut std::collections::HashMap<u64, Option<u64>>,
+) -> bool {
+    if scope.contains(&channel_id) || roots.contains(&channel_id) {
+        return true;
+    }
+    let parent = if let Some(parent) = parents.get(&channel_id) {
+        *parent
+    } else {
+        let parent = thread_parent(ctx, channel_id).await;
+        parents.insert(channel_id, parent);
+        parent
+    };
+    parent.is_some_and(|parent| roots.contains(&parent))
+}
+
+async fn lookup_job(id: u64, lang: &str) -> Result<JobRow, String> {
+    let db = job_db().await?;
     if let Some(job) = db.get_job(id).await.map_err(|e| e.to_string())? {
         return Ok(job);
     }

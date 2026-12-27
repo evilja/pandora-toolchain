@@ -73,6 +73,32 @@ impl Host {
     }
 }
 
+// A job `/nx` can still act on. Uploaded, failed, declined, and cancelled rows are finished,
+// and an archived row is finished even when its stage was left behind.
+pub fn job_open(archived: i64, stage: i64) -> bool {
+    archived == 0 && !matches!(stage, 6 | 7 | 8 | 9)
+}
+
+// A job a worker does not hold yet. Queued, probed, downloaded, and encoded rows are waiting
+// to be sent; probing, downloading, encoding, and uploading rows have already gone out.
+pub fn job_unsent(archived: i64, stage: i64) -> bool {
+    job_open(archived, stage) && matches!(stage, 0 | 2 | 4 | 21)
+}
+
+// `flags` is oldest-first. `/nx/eq` passes unsent flags and takes the earliest. `/nx/pq` is the
+// last job: the newest row, or the newest open row when the command can only touch a live job.
+pub fn pick_nx_index(flags: &[bool], next: bool, open_only: bool) -> Option<usize> {
+    if next {
+        flags.iter().position(|flag| *flag)
+    } else if open_only {
+        flags.iter().rposition(|flag| *flag)
+    } else if flags.is_empty() {
+        None
+    } else {
+        Some(flags.len() - 1)
+    }
+}
+
 pub fn parse_target(token: &str) -> Option<Target> {
     let token = token.trim();
     if let Some(id) = token.strip_prefix("@job/") {
@@ -237,6 +263,25 @@ mod tests {
         assert_eq!(parse_target("@nyaa/99"), Some(Target::Nyaa(99)));
         assert_eq!(parse_target("/nx/eq"), Some(Target::Next));
         assert_eq!(parse_target("/nx/pq"), Some(Target::Last));
+        // A job already encoding is open, and the queued job after it is the next one to be sent.
+        let open = [false, true, true];
+        let unsent = [false, false, true];
+        assert_eq!(pick_nx_index(&unsent, true, true), Some(2));
+        assert_eq!(pick_nx_index(&open, false, true), Some(2));
+        assert_eq!(pick_nx_index(&open, false, false), Some(2));
+        assert_eq!(pick_nx_index(&[false, false], true, false), None);
+        assert_eq!(pick_nx_index(&[false, false], false, false), Some(1));
+        assert!(job_open(0, 3));
+        assert!(!job_open(0, 6));
+        assert!(!job_open(1, 3));
+        assert!(job_unsent(0, 0));
+        assert!(job_unsent(0, 2));
+        assert!(job_unsent(0, 4));
+        assert!(job_unsent(0, 21));
+        assert!(!job_unsent(0, 1));
+        assert!(!job_unsent(0, 3));
+        assert!(!job_unsent(0, 5));
+        assert!(!job_unsent(0, 20));
         assert_eq!(parse_host("/host/dr"), Some(Host::Drive));
         assert_eq!(parse_host("/host/by"), Some(Host::Byse));
         assert_eq!(parse_host("/host/vo"), Some(Host::Voe));
