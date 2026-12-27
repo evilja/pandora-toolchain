@@ -15,6 +15,7 @@ pub mod logging;
 pub mod migration;
 pub mod mpeg;
 pub mod p2p;
+pub mod pnwatcher;
 pub mod protocol;
 pub mod publishlog;
 pub mod release;

@@ -117,7 +117,7 @@ enum LumiereUploadEvent {
     Progress(LumiereHost, UploadProgress),
     Done(LumiereHost, String, Option<DriveUploadResult>),
     Failed(LumiereHost, String),
-    Cancelled,
+    Cancelled(LumiereHost),
 }
 
 async fn run_lumiere_upload_job(msg: WorkerMsg, tx: Sender<CommData>, worker_name: String) {
@@ -252,18 +252,27 @@ async fn run_lumiere_single_upload(
     let (event_tx, mut event_rx) = unbounded_channel();
     let mut tasks = Vec::new();
 
+    let mut skipped_hosts = [false; 4];
+    let mut failed_hosts = [false; 4];
     if !hls_enabled {
-        tasks.extend(spawn_drive_upload(
-            client.clone(),
-            DriveUploadSpec {
-                path: output_path.clone(),
-                request_id: format!("pandora:{job_id}:drive"),
-                candidates,
-                content_type: content_type.clone(),
-                cancel_file: cancel_file.clone(),
-            },
-            event_tx.clone(),
-        ));
+        if host_skipped(&directory, LumiereHost::Drive) {
+            skipped_hosts[lumiere_host_index(LumiereHost::Drive)] = true;
+            println!("[lumiere] job {job_id}: Drive upload skipped");
+        } else {
+            let host_cancel = host_cancel_file(&directory, LumiereHost::Drive);
+            tasks.push(spawn_host_cancel_watch(directory.clone(), LumiereHost::Drive, host_cancel.clone()));
+            tasks.extend(spawn_drive_upload(
+                client.clone(),
+                DriveUploadSpec {
+                    path: output_path.clone(),
+                    request_id: format!("pandora:{job_id}:drive"),
+                    candidates,
+                    content_type: content_type.clone(),
+                    cancel_file: Some(host_cancel),
+                },
+                event_tx.clone(),
+            ));
+        }
     }
     if !hls_enabled && remote_uploads_enabled(release, drive_only) {
         for (host, provider) in [
@@ -271,6 +280,13 @@ async fn run_lumiere_single_upload(
             (LumiereHost::Lulustream, RemoteProvider::Lulustream),
             (LumiereHost::Voe, RemoteProvider::Voe),
         ] {
+            if host_skipped(&directory, host) {
+                skipped_hosts[lumiere_host_index(host)] = true;
+                println!("[lumiere] job {job_id}: {} upload skipped", lumiere_host_label(host));
+                continue;
+            }
+            let host_cancel = host_cancel_file(&directory, host);
+            tasks.push(spawn_host_cancel_watch(directory.clone(), host, host_cancel.clone()));
             tasks.extend(spawn_remote_upload(
                 client.clone(),
                 RemoteUploadSpec {
@@ -282,7 +298,7 @@ async fn run_lumiere_single_upload(
                     provider,
                     filename: out_name.clone(),
                     content_type: content_type.clone(),
-                    cancel_file: cancel_file.clone(),
+                    cancel_file: Some(host_cancel),
                 },
                 host,
                 event_tx.clone(),
@@ -327,13 +343,13 @@ async fn run_lumiere_single_upload(
     );
     let job_started = Instant::now();
     let mut next_heartbeat = Instant::now() + HOST_WAIT_HEARTBEAT;
-    let mut completed = 0usize;
+    let mut completed = skipped_hosts.iter().filter(|skipped| **skipped).count();
     let mut any_success = false;
-    let mut gd_link = if hls_enabled { String::new() } else { "Google Bekleniyor".to_string() };
-    let mut byse_link = if hls_enabled || drive_only { String::new() } else { "Byse Bekleniyor".to_string() };
-    let mut lulu_link = if hls_enabled || drive_only { String::new() } else { "Lulustream Bekleniyor".to_string() };
-    let mut voe_link = if hls_enabled || drive_only { String::new() } else { "Voe Bekleniyor".to_string() };
-    let mut done = [false; 4];
+    let mut gd_link = if hls_enabled { String::new() } else if skipped_hosts[0] { "Google skipped".to_string() } else { "Google Bekleniyor".to_string() };
+    let mut byse_link = if hls_enabled || drive_only { String::new() } else if skipped_hosts[1] { "Byse skipped".to_string() } else { "Byse Bekleniyor".to_string() };
+    let mut lulu_link = if hls_enabled || drive_only { String::new() } else if skipped_hosts[2] { "Lulustream skipped".to_string() } else { "Lulustream Bekleniyor".to_string() };
+    let mut voe_link = if hls_enabled || drive_only { String::new() } else if skipped_hosts[3] { "Voe skipped".to_string() } else { "Voe Bekleniyor".to_string() };
+    let mut done = skipped_hosts;
     let mut last_progress = [None; 4];
     let mut drive_meta: Option<(String, String, String, String, String)> = None;
     let mut cancelled = false;
@@ -432,6 +448,7 @@ async fn run_lumiere_single_upload(
                     error
                 );
                 done[lumiere_host_index(host)] = true;
+                failed_hosts[lumiere_host_index(host)] = true;
                 completed += 1;
                 set_lumiere_link(
                     host,
@@ -442,14 +459,34 @@ async fn run_lumiere_single_upload(
                     &mut voe_link,
                 );
             }
-            LumiereUploadEvent::Cancelled => {
+            LumiereUploadEvent::Cancelled(host) => {
+                if job_cancelled(&directory) {
+                    println!(
+                        "[lumiere] job {job_id}: cancelled after {}s, still pending: {}",
+                        job_started.elapsed().as_secs(),
+                        pending_host_labels(&done, expected_hosts)
+                    );
+                    cancelled = true;
+                    break;
+                }
+                let host_index = lumiere_host_index(host);
+                if done[host_index] {
+                    continue;
+                }
                 println!(
-                    "[lumiere] job {job_id}: cancelled after {}s, still pending: {}",
-                    job_started.elapsed().as_secs(),
-                    pending_host_labels(&done, expected_hosts)
+                    "[lumiere] job {job_id}: {} upload stopped without cancelling the job",
+                    lumiere_host_label(host)
                 );
-                cancelled = true;
-                break;
+                done[host_index] = true;
+                completed += 1;
+                set_lumiere_link(
+                    host,
+                    format!("{} skipped", lumiere_host_label(host)),
+                    &mut gd_link,
+                    &mut byse_link,
+                    &mut lulu_link,
+                    &mut voe_link,
+                );
             }
         }
 
@@ -530,7 +567,13 @@ async fn run_lumiere_single_upload(
             .await
             .ok();
         }
-    } else if any_success || hls_publication.is_some() {
+    } else if any_success
+        || hls_publication.is_some()
+        || (!cancelled
+            && expected_hosts > 0
+            && completed >= expected_hosts
+            && !failed_hosts.iter().any(|failed| *failed))
+    {
         tx.send(lumiere_upload_payload(
             job_id,
             release,
@@ -610,7 +653,7 @@ fn spawn_drive_upload(
                     .ok();
             }
             Err(error) if error.is_cancelled() => {
-                event_tx.send(LumiereUploadEvent::Cancelled).ok();
+                event_tx.send(LumiereUploadEvent::Cancelled(LumiereHost::Drive)).ok();
             }
             Err(error) => {
                 event_tx
@@ -648,7 +691,7 @@ fn spawn_remote_upload(
                     .ok();
             }
             Err(error) if error.is_cancelled() => {
-                event_tx.send(LumiereUploadEvent::Cancelled).ok();
+                event_tx.send(LumiereUploadEvent::Cancelled(host)).ok();
             }
             Err(error) => {
                 event_tx
@@ -860,6 +903,41 @@ fn local_drive_enabled(server_id: u64) -> bool {
         .and_then(|meta| meta.lines().nth(9).map(str::trim).map(str::to_string))
         .unwrap_or_else(|| "true".to_string());
     !matches!(value.as_str(), "false" | "0" | "disabled" | "off")
+}
+
+fn host_skip_token(host: LumiereHost) -> crate::lib::pnwatcher::Host {
+    match host {
+        LumiereHost::Drive => crate::lib::pnwatcher::Host::Drive,
+        LumiereHost::Byse => crate::lib::pnwatcher::Host::Byse,
+        LumiereHost::Lulustream => crate::lib::pnwatcher::Host::Lulu,
+        LumiereHost::Voe => crate::lib::pnwatcher::Host::Voe,
+    }
+}
+
+fn host_skipped(directory: &PathBuf, host: LumiereHost) -> bool {
+    crate::lib::pnwatcher::skip_host_path(directory, host_skip_token(host))
+        .try_exists()
+        .unwrap_or(false)
+}
+
+fn host_cancel_file(directory: &PathBuf, host: LumiereHost) -> PathBuf {
+    directory.join(format!("CANCEL_{}", host_skip_token(host).skip_name()))
+}
+
+fn spawn_host_cancel_watch(
+    directory: PathBuf,
+    host: LumiereHost,
+    cancel_file: PathBuf,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            if crate::lib::pnwatcher::host_cancelled(&directory, host_skip_token(host)) {
+                tokio::fs::write(&cancel_file, b"cancel\n").await.ok();
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
 }
 
 fn remote_uploads_enabled(release: bool, drive_only: bool) -> bool {

@@ -12,7 +12,7 @@ macro_rules! job_query {
             "SELECT job_id, author, channel_id, response_id, requested_at, ",
             "started_at, ended_at, cancel_reason, ",
             "job_type, preset_type, preset_name, candidates, outro, link, directory, stage, archived, ",
-            "progress, uploaded_links, acix_pending, server_id, episode, source_name, ",
+            "progress, uploaded_links, acix_pending, server_id, episode, source_name, timings, ",
             "COALESCE(worker, 'que-main') AS worker FROM jobs ",
             $tail
         )
@@ -160,6 +160,11 @@ impl JobDb {
         self.add_column_if_missing(
             "ALTER TABLE jobs ADD COLUMN source_name TEXT"
         ).await?;
+        // Unix seconds of each stage the job entered, as a JSON object keyed by stage label.
+        // Benchmark reads download/encode/upload durations from the gaps between those stamps.
+        self.add_column_if_missing(
+            "ALTER TABLE jobs ADD COLUMN timings TEXT"
+        ).await?;
         sqlx::query("CREATE INDEX IF NOT EXISTS idx_jobs_server ON jobs(server_id);")
             .execute(&self.pool)
             .await?;
@@ -283,6 +288,7 @@ impl JobDb {
                 started_at = NULL,
                 ended_at = NULL,
                 cancel_reason = NULL,
+                timings = NULL,
                 archived = 0
             "#,
         )
@@ -304,6 +310,7 @@ impl JobDb {
         .bind(&job.worker)
         .execute(&self.pool)
         .await?;
+        self.record_stage_timing(job.job_id, job.ready, unix_secs()).await.ok();
 
         Ok(())
     }
@@ -342,9 +349,33 @@ impl JobDb {
             .bind(stage_value)
             .execute(&self.pool)
             .await?;
-        if result.rows_affected() > 0 && (terminal || stage == Stage::Probed) {
-            crate::pnworker::snapshot::record_job_event(job_id, stage);
+        if result.rows_affected() > 0 {
+            self.record_stage_timing(job_id, stage, now).await.ok();
+            if terminal || stage == Stage::Probed {
+                crate::pnworker::snapshot::record_job_event(job_id, stage);
+            }
         }
+        Ok(())
+    }
+
+    async fn record_stage_timing(&self, job_id: u64, stage: Stage, now: u64) -> Result<(), sqlx::Error> {
+        let current: Option<String> = sqlx::query_scalar("SELECT timings FROM jobs WHERE job_id = ?")
+            .bind(job_id as i64)
+            .fetch_optional(&self.pool)
+            .await?
+            .flatten();
+        let mut timings = current
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+            .unwrap_or_else(|| serde_json::json!({}));
+        if let Some(object) = timings.as_object_mut() {
+            object.entry(stage_label(stage_to_int(stage)).to_string()).or_insert(serde_json::json!(now));
+        }
+        sqlx::query("UPDATE jobs SET timings = ? WHERE job_id = ?")
+            .bind(timings.to_string())
+            .bind(job_id as i64)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -536,9 +567,57 @@ impl JobDb {
             .fetch_all(&self.pool)
             .await
     }
+
+    pub async fn get_job_by_response(&self, response_id: u64) -> Result<Option<JobRow>, sqlx::Error> {
+        sqlx::query_as::<_, JobRow>(job_query!("WHERE response_id = ? OR job_id = ? ORDER BY requested_at DESC LIMIT 1"))
+            .bind(response_id as i64)
+            .bind(response_id as i64)
+            .fetch_optional(&self.pool)
+            .await
+    }
+
+    pub async fn get_channel_jobs(&self, channel_id: u64, ongoing_only: bool) -> Result<Vec<JobRow>, sqlx::Error> {
+        if ongoing_only {
+            sqlx::query_as::<_, JobRow>(job_query!(
+                "WHERE channel_id = ? AND archived = 0 AND stage NOT IN (6, 7, 8, 9) ORDER BY requested_at ASC"
+            ))
+            .bind(channel_id as i64)
+            .fetch_all(&self.pool)
+            .await
+        } else {
+            sqlx::query_as::<_, JobRow>(job_query!("WHERE channel_id = ? ORDER BY requested_at ASC"))
+                .bind(channel_id as i64)
+                .fetch_all(&self.pool)
+                .await
+        }
+    }
+
+    pub async fn get_jobs_matching_link(&self, needle: &str) -> Result<Vec<JobRow>, sqlx::Error> {
+        sqlx::query_as::<_, JobRow>(job_query!("WHERE link LIKE ? ORDER BY requested_at DESC LIMIT 50"))
+            .bind(format!("%{needle}%"))
+            .fetch_all(&self.pool)
+            .await
+    }
+
+    pub async fn count_encodes_by_author(&self, author: u64) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM jobs WHERE author = ? AND job_type IN (1, 6, 10, 14) AND stage IN (4, 5, 6)",
+        )
+        .bind(author as i64)
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    pub async fn count_successful_encodes(&self) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM jobs WHERE job_type IN (1, 6, 10, 14) AND stage IN (4, 5, 6)",
+        )
+        .fetch_one(&self.pool)
+        .await
+    }
 }
 
-#[derive(sqlx::FromRow, Debug)]
+#[derive(Clone, sqlx::FromRow, Debug)]
 pub struct JobRow {
     pub job_id:       i64,
     pub author:       i64,
@@ -563,6 +642,7 @@ pub struct JobRow {
     pub server_id:       Option<i64>,
     pub episode:         Option<i64>,
     pub source_name:     Option<String>,
+    pub timings:         Option<String>,
     pub worker:          String,
 }
 
@@ -812,6 +892,7 @@ mod tests {
             server_id: None,
             episode,
             source_name: None,
+            timings: None,
             worker: "que-main".to_string(),
         }
     }

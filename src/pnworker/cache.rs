@@ -72,6 +72,21 @@ fn input_cache_touch(key: &str) -> PathBuf {
     input_cache_dir(key).join("touch")
 }
 
+fn input_cache_meta(key: &str) -> PathBuf {
+    input_cache_dir(key).join("meta.json")
+}
+
+async fn write_cache_meta(key: &str, job: &Job) {
+    let link = job.torrent.get();
+    let meta = serde_json::json!({
+        "link": link,
+        "nyaa": crate::lib::pnwatcher::nyaa_id_from_link(&link),
+        "file_index": job.probe_file_index,
+        "sources": input_source_keys(job),
+    });
+    write(input_cache_meta(key), meta.to_string()).await.ok();
+}
+
 pub(crate) async fn cleanup_input_cache_startup() {
     cleanup_expired_input_cache().await;
 }
@@ -133,6 +148,7 @@ pub(crate) async fn cache_encode_input(job: &Job) {
         };
         if linked || tokio::fs::copy(&source, &target).await.is_ok() {
             touch_input_cache(&key).await;
+            write_cache_meta(&key, job).await;
             cached.get_or_insert(target);
         }
     }
@@ -270,6 +286,93 @@ pub(crate) fn jobs_share_input(job: &Job, other: &Job) -> bool {
     input_cache_keys(other)
         .iter()
         .any(|key| keys.iter().any(|candidate| candidate == key))
+}
+
+// Drop every cache directory that belongs to this source. Sidecars written at cache time name the
+// link and Nyaa id; older entries without a sidecar are matched by recomputing the hash keys for
+// the given file index and for an unselected download.
+pub async fn drop_cached_inputs(link: &str, nyaa_id: Option<u64>, file_index: Option<u64>) -> usize {
+    let root = PathBuf::from("DB").join("cache").join("inputs");
+    let mut removed = 0usize;
+    let mut keys = Vec::new();
+    if !link.trim().is_empty() {
+        keys.push(input_cache_key_for(&format!("link:{link}"), file_index));
+        keys.push(input_cache_key_for(&format!("link:{link}"), None));
+        if let Some(id) = nyaa_id.or_else(|| crate::lib::pnwatcher::nyaa_id_from_link(link)) {
+            let download = crate::lib::pnwatcher::nyaa_download_link(id);
+            keys.push(input_cache_key_for(&format!("link:{download}"), file_index));
+            keys.push(input_cache_key_for(&format!("link:{download}"), None));
+        }
+    }
+    for key in &keys {
+        let dir = input_cache_dir(key);
+        if dir.exists() && remove_dir_all(&dir).await.is_ok() {
+            removed += 1;
+        }
+    }
+    let mut entries = match tokio::fs::read_dir(&root).await {
+        Ok(entries) => entries,
+        Err(_) => return removed,
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let meta_path = entry.path().join("meta.json");
+        let Ok(raw) = tokio::fs::read_to_string(&meta_path).await else {
+            continue;
+        };
+        let Ok(meta) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let meta_link = meta.get("link").and_then(|v| v.as_str()).unwrap_or("");
+        let meta_nyaa = meta.get("nyaa").and_then(|v| v.as_u64());
+        let link_match = !link.trim().is_empty() && (meta_link == link || meta_link.contains(link) || link.contains(meta_link));
+        let nyaa_match = nyaa_id.is_some() && meta_nyaa == nyaa_id;
+        if (link_match || nyaa_match) && remove_dir_all(entry.path()).await.is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+pub async fn cache_downloaded_file(
+    source: &std::path::Path,
+    link: &str,
+    file_index: Option<u64>,
+) -> Result<(), String> {
+    if !source.exists() {
+        return Err("downloaded input is missing".to_string());
+    }
+    let mut keys = vec![input_cache_key_for(&format!("link:{link}"), file_index)];
+    if let Some(id) = crate::lib::pnwatcher::nyaa_id_from_link(link) {
+        keys.push(input_cache_key_for(
+            &format!("link:{}", crate::lib::pnwatcher::nyaa_download_link(id)),
+            file_index,
+        ));
+    }
+    keys.dedup();
+    let mut cached: Option<PathBuf> = None;
+    for key in keys {
+        let dir = input_cache_dir(&key);
+        create_dir_all(&dir).await.map_err(|e| e.to_string())?;
+        let target = input_cache_input(&key);
+        tokio::fs::remove_file(&target).await.ok();
+        let linked = match cached.as_ref() {
+            Some(first) => tokio::fs::hard_link(first, &target).await.is_ok(),
+            None => false,
+        };
+        if linked || tokio::fs::copy(source, &target).await.is_ok() {
+            touch_input_cache(&key).await;
+            let meta = serde_json::json!({
+                "link": link,
+                "nyaa": crate::lib::pnwatcher::nyaa_id_from_link(link),
+                "file_index": file_index,
+            });
+            write(input_cache_meta(&key), meta.to_string()).await.ok();
+            cached.get_or_insert(target);
+        } else {
+            return Err("could not write the input cache".to_string());
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn jobs_share_source(job: &Job, other: &Job) -> bool {

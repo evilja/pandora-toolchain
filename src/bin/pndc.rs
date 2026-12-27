@@ -951,6 +951,14 @@ fn is_authorized(part: &str, id: u64) -> bool {
     has_level_at_least(id, min_rank)
 }
 
+fn user_blocked_from_bot(user_id: u64, guild_id: Option<serenity::all::GuildId>) -> bool {
+    pandora_toolchain::lib::pnwatcher::blocked(
+        user_id,
+        guild_id.map(|id| id.get()),
+        has_level_at_least(user_id, level_rank("witch.pandora")),
+    )
+}
+
 const SERVER_ADMIN_COMMANDS: &[&str] = &[
     "configure",
     "edit",
@@ -2368,6 +2376,12 @@ impl EventHandler for Handler {
         if handle_configure_upload(&context, &msg).await { return; }
         let parts: Vec<&str> = msg.content.split_whitespace().collect();
         if parts.is_empty() { return; }
+        if !msg.author.bot && user_blocked_from_bot(msg.author.id.get(), msg.guild_id) {
+            return;
+        }
+        if handle_pnwatcher_message(&context, &msg, &self.tx).await {
+            return;
+        }
         // A command waiting on this person in this channel gets the first look, whatever they sent:
         // it knows what an answer to its own question looks like and leaves everything else alone.
         if !msg.author.bot
@@ -2447,6 +2461,19 @@ impl EventHandler for Handler {
 
     async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
         if let Interaction::Command(mut command) = interaction {
+            if user_blocked_from_bot(command.user.id.get(), command.guild_id) {
+                println!("[gate] BLOCKED_PROHIBIT user={} cmd={}", command.user.id.get(), command.data.name.as_str());
+                let lang = read_lang(command.guild_id);
+                or_report(command.create_response(&ctx, CreateInteractionResponse::Message(
+                    CreateInteractionResponseMessage::new()
+                        .content(pandora_toolchain::pnworker::messages::get_message(
+                            pandora_toolchain::pnworker::messages::PNW_BLOCKED,
+                            &lang,
+                        ))
+                        .ephemeral(true)
+                )).await, "reply", &command);
+                return;
+            }
             if !is_authorized(command.data.name.as_str(), command.user.id.get()) {
                 println!("[gate] BLOCKED user={} cmd={}", command.user.id.get(), command.data.name.as_str());
                 or_report(command.create_response(&ctx, CreateInteractionResponse::Message(
@@ -2839,7 +2866,8 @@ impl EventHandler for Handler {
             }
         } else if let Interaction::Autocomplete(autocomplete) = interaction {
             let command_name = autocomplete.data.name.as_str();
-            let allowed = is_authorized(command_name, autocomplete.user.id.get())
+            let allowed = !user_blocked_from_bot(autocomplete.user.id.get(), autocomplete.guild_id)
+                && is_authorized(command_name, autocomplete.user.id.get())
                 && (!requires_server_admin(command_name) || has_server_admin_access(&autocomplete));
             if !allowed {
                 // An empty choice list is the only refusal an autocomplete has: there is no way to
@@ -2874,10 +2902,16 @@ impl EventHandler for Handler {
                 _ => {}
             }
         } else if let Interaction::Modal(modal) = interaction {
+            if user_blocked_from_bot(modal.user.id.get(), modal.guild_id) {
+                return;
+            }
             if modal.data.custom_id.starts_with("pnconfig:") {
                 handle_configure_modal(&ctx, &modal).await;
             }
         } else if let Interaction::Component(component) = interaction {
+            if user_blocked_from_bot(component.user.id.get(), component.guild_id) {
+                return;
+            }
             if component.data.custom_id.starts_with("pnconfig:") {
                 handle_configure_component(&ctx, &component).await;
             } else if component.data.custom_id.starts_with("pntutorial:") {
@@ -4154,6 +4188,7 @@ impl EventHandler for Handler {
     async fn reaction_add(&self, ctx: Context, reaction: serenity::all::Reaction) {
         if let Some(user_id) = reaction.user_id {
             if user_id == ctx.cache.current_user().id { return; }
+            if user_blocked_from_bot(user_id.get(), reaction.guild_id) { return; }
             if let serenity::all::ReactionType::Unicode(ref emoji) = reaction.emoji {
                 if emoji == "❌" {
                     self.tx.send(JobClass::HalfJob(HalfJob::new_cancel(
@@ -4252,6 +4287,7 @@ async fn main() {
             }
         }
     }
+    pandora_toolchain::lib::pnwatcher::mark_started();
     migrate_pandora_files().await;
     // Before anything reads configuration, and before the role is cached anywhere: a first run has
     // none, and every step below assumes some. Exits with EX_CONFIG rather than starting into a

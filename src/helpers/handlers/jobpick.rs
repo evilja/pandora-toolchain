@@ -220,6 +220,7 @@ mod tests {
             server_id: None,
             episode,
             source_name: source_name.map(str::to_string),
+            timings: None,
             worker: "que-main".to_string(),
         }
     }

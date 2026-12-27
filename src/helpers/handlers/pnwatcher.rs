@@ -1,0 +1,521 @@
+use super::*;
+use pandora_toolchain::lib::db::core::{stage_label, JobDb, JobRow};
+use pandora_toolchain::lib::pnwatcher::{
+    self, parse_host, parse_server_id, parse_target, parse_user_id, strip_prefix, Target,
+};
+use pandora_toolchain::pnworker::apcache::download_and_cache;
+use pandora_toolchain::pnworker::cache::drop_cached_inputs;
+use pandora_toolchain::pnworker::core::HalfJob;
+use serenity::builder::CreateAttachment;
+use tokio::sync::mpsc::Sender;
+
+pub async fn handle_pnwatcher_message(
+    ctx: &Context,
+    msg: &Message,
+    tx: &Sender<JobClass>,
+) -> bool {
+    let Some(rest) = strip_prefix(&msg.content) else {
+        return false;
+    };
+    if msg.author.bot {
+        return true;
+    }
+    let witch = has_level_at_least(msg.author.id.get(), level_rank("witch.pandora"));
+    if !witch {
+        return true;
+    }
+    let lightsout = pnwatcher::lightsout_enabled(msg.author.id.get());
+    if lightsout {
+        let _ = msg.delete(ctx).await;
+    }
+    let lang = read_lang(msg.guild_id);
+    let mut parts = rest.split_whitespace();
+    let Some(command) = parts.next() else {
+        reply(ctx, msg, lightsout, &get_message(PNW_HELP, &lang)).await;
+        return true;
+    };
+    let args: Vec<&str> = parts.collect();
+    let command = command.to_ascii_lowercase();
+    if command == "apcache" {
+        cmd_apcache(ctx, msg, lightsout, &args, &lang).await;
+        return true;
+    }
+    if command == "collect" {
+        cmd_collect(ctx, msg, lightsout, &args, &lang).await;
+        return true;
+    }
+    let text = match command.as_str() {
+        "h" | "help" => get_message(PNW_HELP, &lang),
+        "dlcache" => cmd_dlcache(&args, &lang).await,
+        "kill" => cmd_kill(msg, tx, &args, &lang).await,
+        "benchmark" => cmd_benchmark(ctx, msg, &args, &lang).await,
+        "dld" => cmd_dld(msg, &args, &lang).await,
+        "prohibit" => cmd_prohibit(&args, true, &lang),
+        "allow" => cmd_prohibit(&args, false, &lang),
+        "leave" => cmd_leave(ctx, msg, &args, &lang).await,
+        "i" | "info" => cmd_info(ctx, msg, &args, &lang).await,
+        "lightsout" => cmd_lightsout(msg, &lang),
+        _ => format_message(PNW_UNKNOWN, &lang, &[command.clone()]),
+    };
+    let lightsout_now = pnwatcher::lightsout_enabled(msg.author.id.get());
+    if lightsout_now && !lightsout {
+        let _ = msg.delete(ctx).await;
+    }
+    reply(ctx, msg, lightsout_now, &text).await;
+    true
+}
+
+async fn reply(ctx: &Context, msg: &Message, lightsout: bool, text: &str) {
+    if lightsout {
+        if let Ok(channel) = msg.author.create_dm_channel(ctx).await {
+            let _ = channel.say(ctx, text).await;
+            return;
+        }
+    }
+    let _ = msg.channel_id.say(ctx, text).await;
+}
+
+async fn cmd_dlcache(args: &[&str], lang: &str) -> String {
+    let Some(target) = args.first().and_then(|token| parse_target(token)) else {
+        return get_message(PNW_BAD_TARGET, lang);
+    };
+    if matches!(target, Target::Next | Target::Last) {
+        return get_message(PNW_BAD_TARGET, lang);
+    }
+    let (link, nyaa, index) = match resolve_source(target, lang).await {
+        Ok(value) => value,
+        Err(error) => return error,
+    };
+    let removed = drop_cached_inputs(&link, nyaa, index).await;
+    if removed == 0 {
+        format_message(PNW_CACHE_NONE, lang, &[link])
+    } else {
+        format_message(PNW_CACHE_DROPPED, lang, &[removed.to_string(), link])
+    }
+}
+
+async fn cmd_apcache(ctx: &Context, msg: &Message, lightsout: bool, args: &[&str], lang: &str) {
+    let Some(target) = args.first().and_then(|token| parse_target(token)) else {
+        reply(ctx, msg, lightsout, &get_message(PNW_BAD_TARGET, lang)).await;
+        return;
+    };
+    if matches!(target, Target::Next | Target::Last) {
+        reply(ctx, msg, lightsout, &get_message(PNW_BAD_TARGET, lang)).await;
+        return;
+    }
+    let (link, _, index) = match resolve_source(target, lang).await {
+        Ok(value) => value,
+        Err(error) => {
+            reply(ctx, msg, lightsout, &error).await;
+            return;
+        }
+    };
+    reply(ctx, msg, lightsout, &format_message(PNW_CACHE_STARTED, lang, &[link.clone()])).await;
+    let ctx = ctx.clone();
+    let msg = msg.clone();
+    let lang = lang.to_string();
+    tokio::spawn(async move {
+        let text = match download_and_cache(&link, index).await {
+            Ok(count) => format_message(PNW_CACHE_DONE, &lang, &[count.to_string(), link]),
+            Err(error) => format_message(PNW_CACHE_FAIL, &lang, &[error]),
+        };
+        reply(&ctx, &msg, lightsout, &text).await;
+    });
+}
+
+async fn cmd_kill(msg: &Message, tx: &Sender<JobClass>, args: &[&str], lang: &str) -> String {
+    let Some(target) = args.first().and_then(|token| parse_target(token)) else {
+        return get_message(PNW_BAD_TARGET, lang);
+    };
+    if matches!(target, Target::Nyaa(_)) {
+        return get_message(PNW_BAD_TARGET, lang);
+    }
+    let job = match resolve_job(target, msg.channel_id.get(), true, lang).await {
+        Ok(job) => job,
+        Err(error) => return error,
+    };
+    if tx
+        .send(JobClass::HalfJob(HalfJob::new_cancel_any(
+            msg.author.id.get(),
+            job.channel_id as u64,
+            job.job_id as u64,
+        )))
+        .await
+        .is_err()
+    {
+        return get_message(PNW_KILL_FAIL, lang);
+    }
+    format_message(PNW_KILLED, lang, &[job.job_id.to_string()])
+}
+
+async fn cmd_benchmark(ctx: &Context, msg: &Message, args: &[&str], lang: &str) -> String {
+    let job = if let Some(target) = args.first().and_then(|token| parse_target(token)) {
+        match resolve_job(target, msg.channel_id.get(), false, lang).await {
+            Ok(job) => job,
+            Err(error) => return error,
+        }
+    } else {
+        match replied_job(ctx, msg, lang).await {
+            Ok(job) => job,
+            Err(error) => return error,
+        }
+    };
+    format_benchmark(&job, lang)
+}
+
+async fn cmd_dld(msg: &Message, args: &[&str], lang: &str) -> String {
+    let Some(target) = args.first().and_then(|token| parse_target(token)) else {
+        return get_message(PNW_BAD_TARGET, lang);
+    };
+    let Some(host) = args.get(1).and_then(|token| parse_host(token)) else {
+        return get_message(PNW_HOST_BAD, lang);
+    };
+    if matches!(target, Target::Nyaa(_)) {
+        return get_message(PNW_BAD_TARGET, lang);
+    }
+    let job = match resolve_job(target, msg.channel_id.get(), true, lang).await {
+        Ok(job) => job,
+        Err(error) => return error,
+    };
+    let directory = if job.directory.trim().is_empty() {
+        PathBuf::from("DB").join("work").join(job.job_id.to_string())
+    } else {
+        PathBuf::from(&job.directory)
+    };
+    if let Err(error) = pnwatcher::write_skip_host(&directory, host).await {
+        return format_message(PNW_HOST_FAIL, lang, &[error]);
+    }
+    format_message(
+        PNW_HOST_SKIPPED,
+        lang,
+        &[host.label().to_string(), job.job_id.to_string()],
+    )
+}
+
+fn cmd_prohibit(args: &[&str], prohibit: bool, lang: &str) -> String {
+    if let Some(user_id) = args.first().and_then(|token| parse_user_id(token)) {
+        let result = if prohibit {
+            pnwatcher::prohibit_user(user_id)
+        } else {
+            pnwatcher::allow_user(user_id)
+        };
+        return match result {
+            Ok(_) if prohibit => format_message(PNW_PROHIBITED_USER, lang, &[user_id.to_string()]),
+            Ok(_) => format_message(PNW_ALLOWED_USER, lang, &[user_id.to_string()]),
+            Err(error) => format_message(PNW_STORE_FAIL, lang, &[error]),
+        };
+    }
+    if let Some(server_id) = args.first().and_then(|token| parse_server_id(token)) {
+        let result = if prohibit {
+            pnwatcher::prohibit_server(server_id)
+        } else {
+            pnwatcher::allow_server(server_id)
+        };
+        return match result {
+            Ok(_) if prohibit => format_message(PNW_PROHIBITED_SERVER, lang, &[server_id.to_string()]),
+            Ok(_) => format_message(PNW_ALLOWED_SERVER, lang, &[server_id.to_string()]),
+            Err(error) => format_message(PNW_STORE_FAIL, lang, &[error]),
+        };
+    }
+    get_message(PNW_BAD_SUBJECT, lang)
+}
+
+async fn cmd_collect(ctx: &Context, msg: &Message, lightsout: bool, args: &[&str], lang: &str) {
+    let Some(target) = args.first().and_then(|token| parse_target(token)) else {
+        reply(ctx, msg, lightsout, &get_message(PNW_BAD_TARGET, lang)).await;
+        return;
+    };
+    if matches!(target, Target::Nyaa(_)) {
+        reply(ctx, msg, lightsout, &get_message(PNW_BAD_TARGET, lang)).await;
+        return;
+    }
+    let job = match resolve_job(target, msg.channel_id.get(), false, lang).await {
+        Ok(job) => job,
+        Err(error) => {
+            reply(ctx, msg, lightsout, &error).await;
+            return;
+        }
+    };
+    let candidates = [
+        PathBuf::from("DB").join("work").join(job.job_id.to_string()).join("contents").join("subtitle.ass"),
+        PathBuf::from("DB").join("saved_data").join(job.job_id.to_string()).join("subtitle.ass"),
+    ];
+    let Some(path) = candidates.into_iter().find(|path| path.exists()) else {
+        reply(ctx, msg, lightsout, &format_message(PNW_COLLECT_MISSING, lang, &[job.job_id.to_string()])).await;
+        return;
+    };
+    let Ok(bytes) = tokio::fs::read(&path).await else {
+        reply(ctx, msg, lightsout, &format_message(PNW_COLLECT_MISSING, lang, &[job.job_id.to_string()])).await;
+        return;
+    };
+    let filename = format!("subtitle-{}.ass", job.job_id);
+    let attachment = CreateAttachment::bytes(bytes, filename);
+    if lightsout {
+        if let Ok(channel) = msg.author.create_dm_channel(ctx).await {
+            let _ = channel
+                .send_message(ctx, CreateMessage::new().add_file(attachment))
+                .await;
+            return;
+        }
+    }
+    let _ = msg
+        .channel_id
+        .send_message(ctx, CreateMessage::new().add_file(attachment))
+        .await;
+}
+
+async fn cmd_leave(ctx: &Context, msg: &Message, args: &[&str], lang: &str) -> String {
+    let guild_id = if args.first().copied() == Some("/snx") {
+        msg.guild_id.map(|id| id.get())
+    } else {
+        args.first().and_then(|token| parse_server_id(token))
+    };
+    let Some(guild_id) = guild_id else {
+        return get_message(PNW_BAD_SERVER, lang);
+    };
+    match ctx.http.leave_guild(guild_id.into()).await {
+        Ok(()) => format_message(PNW_LEFT, lang, &[guild_id.to_string()]),
+        Err(error) => format_message(PNW_LEAVE_FAIL, lang, &[error.to_string()]),
+    }
+}
+
+async fn cmd_info(ctx: &Context, msg: &Message, args: &[&str], lang: &str) -> String {
+    let Some(kind) = args.first().copied() else {
+        return get_message(PNW_BAD_INFO, lang);
+    };
+    if kind == "/b" {
+        let encodes = match JobDb::new().await {
+            Ok(db) => db.count_successful_encodes().await.unwrap_or(0),
+            Err(_) => 0,
+        };
+        return format_message(
+            PNW_INFO_BOT,
+            lang,
+            &[
+                encodes.to_string(),
+                format_uptime(pnwatcher::uptime_secs()),
+            ],
+        );
+    }
+    if kind == "/u" || kind.starts_with("/u/") {
+        let user_id = parse_user_id(kind).unwrap_or(msg.author.id.get());
+        let encodes = match JobDb::new().await {
+            Ok(db) => db.count_encodes_by_author(user_id).await.unwrap_or(0),
+            Err(_) => 0,
+        };
+        return format_message(
+            PNW_INFO_USER,
+            lang,
+            &[
+                user_id.to_string(),
+                encodes.to_string(),
+                permission_label(user_id),
+            ],
+        );
+    }
+    if kind == "/s" || kind.starts_with("/s/") {
+        let Some(server_id) = parse_server_id(kind).or_else(|| msg.guild_id.map(|id| id.get())) else {
+            return get_message(PNW_BAD_SERVER, lang);
+        };
+        let permitted = permitted_ids();
+        let mut present = 0usize;
+        for user_id in permitted {
+            if ctx
+                .http
+                .get_member(server_id.into(), user_id.into())
+                .await
+                .is_ok()
+            {
+                present += 1;
+            }
+        }
+        return format_message(
+            PNW_INFO_SERVER,
+            lang,
+            &[server_id.to_string(), present.to_string()],
+        );
+    }
+    get_message(PNW_BAD_INFO, lang)
+}
+
+fn cmd_lightsout(msg: &Message, lang: &str) -> String {
+    match pnwatcher::toggle_lightsout(msg.author.id.get()) {
+        Ok(true) => get_message(PNW_LIGHTS_ON, lang),
+        Ok(false) => get_message(PNW_LIGHTS_OFF, lang),
+        Err(error) => format_message(PNW_STORE_FAIL, lang, &[error]),
+    }
+}
+
+async fn resolve_source(target: Target, lang: &str) -> Result<(String, Option<u64>, Option<u64>), String> {
+    match target {
+        Target::Nyaa(id) => Ok((pnwatcher::nyaa_download_link(id), Some(id), None)),
+        Target::Job(id) => {
+            let job = lookup_job(id, lang).await?;
+            Ok((
+                job.link.clone(),
+                pnwatcher::nyaa_id_from_link(&job.link),
+                snapshot_file_index(job.job_id as u64),
+            ))
+        }
+        Target::Next | Target::Last => Err(get_message(PNW_BAD_TARGET, lang)),
+    }
+}
+
+async fn resolve_job(
+    target: Target,
+    channel_id: u64,
+    ongoing_only: bool,
+    lang: &str,
+) -> Result<JobRow, String> {
+    match target {
+        Target::Job(id) => lookup_job(id, lang).await,
+        Target::Nyaa(_) => Err(get_message(PNW_BAD_TARGET, lang)),
+        Target::Next | Target::Last => {
+            let db = JobDb::new().await.map_err(|e| e.to_string())?;
+            let jobs = db
+                .get_channel_jobs(channel_id, ongoing_only)
+                .await
+                .map_err(|e| e.to_string())?;
+            let job = if matches!(target, Target::Next) {
+                jobs.first()
+            } else {
+                jobs.last()
+            };
+            job.cloned()
+                .ok_or_else(|| get_message(PNW_NO_CHANNEL_JOB, lang))
+        }
+    }
+}
+
+async fn lookup_job(id: u64, lang: &str) -> Result<JobRow, String> {
+    let db = JobDb::new().await.map_err(|e| e.to_string())?;
+    if let Some(job) = db.get_job(id).await.map_err(|e| e.to_string())? {
+        return Ok(job);
+    }
+    db.get_job_by_response(id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format_message(PNW_NO_JOB, lang, &[id.to_string()]))
+}
+
+async fn replied_job(ctx: &Context, msg: &Message, lang: &str) -> Result<JobRow, String> {
+    let referenced = if let Some(referenced) = msg.referenced_message.as_ref() {
+        referenced.id.get()
+    } else if let Some(reference) = msg.message_reference.as_ref() {
+        reference.message_id.map(|id| id.get()).unwrap_or(0)
+    } else {
+        0
+    };
+    if referenced == 0 {
+        return Err(get_message(PNW_BENCHMARK_NEED_REPLY, lang));
+    }
+    let _ = ctx;
+    lookup_job(referenced, lang).await
+}
+
+fn snapshot_file_index(job_id: u64) -> Option<u64> {
+    let snapshot = pandora_toolchain::pnworker::snapshot::current()?;
+    snapshot
+        .get("queue")?
+        .as_array()?
+        .iter()
+        .find(|job| job.get("job_id").and_then(|v| v.as_str()) == Some(&job_id.to_string()))
+        .and_then(|job| job.get("probe_file_index"))
+        .and_then(|v| v.as_u64())
+}
+
+fn format_benchmark(job: &JobRow, lang: &str) -> String {
+    let timings = job
+        .timings
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    let stamp = |name: &str| timings.get(name).and_then(|v| v.as_u64());
+    let download = duration_between(stamp("Downloading").or(job.started_at.map(|v| v as u64)), stamp("Downloaded"));
+    let encode = duration_between(stamp("Encoding"), stamp("Encoded"));
+    let upload = duration_between(stamp("Uploading"), stamp("Uploaded").or(job.ended_at.map(|v| v as u64)));
+    format_message(
+        PNW_BENCHMARK,
+        lang,
+        &[
+            job.job_id.to_string(),
+            stage_label(job.stage).to_string(),
+            download,
+            encode,
+            upload,
+        ],
+    )
+}
+
+fn duration_between(start: Option<u64>, end: Option<u64>) -> String {
+    match (start, end) {
+        (Some(start), Some(end)) if end >= start => format_uptime(end - start),
+        (Some(start), None) => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(start);
+            format!("{}…", format_uptime(now.saturating_sub(start)))
+        }
+        _ => "—".to_string(),
+    }
+}
+
+fn format_uptime(secs: u64) -> String {
+    let hours = secs / 3600;
+    let minutes = (secs % 3600) / 60;
+    let seconds = secs % 60;
+    if hours > 0 {
+        format!("{hours}h {minutes}m {seconds}s")
+    } else if minutes > 0 {
+        format!("{minutes}m {seconds}s")
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+fn permission_label(user_id: u64) -> String {
+    for (rank, name) in [
+        (4, "Witch"),
+        (3, "Upper"),
+        (2, "Admin"),
+        (1, "Fansubber"),
+        (0, "Authorize"),
+    ] {
+        if has_level_at_least(user_id, rank) {
+            return name.to_string();
+        }
+    }
+    "none".to_string()
+}
+
+fn permitted_ids() -> Vec<u64> {
+    let mut ids = Vec::new();
+    for level in [
+        "witch.pandora",
+        "upper.pandora",
+        "admin.pandora",
+        "fansubber.pandora",
+        "authorize.pandora",
+    ] {
+        for id in get_perm(perm_path(level)) {
+            if let Ok(parsed) = id.trim().parse::<u64>() {
+                if !ids.contains(&parsed) {
+                    ids.push(parsed);
+                }
+            }
+        }
+    }
+    ids
+}
+
+fn level_rank(name: &str) -> u8 {
+    match name {
+        "witch.pandora" => 4,
+        "upper.pandora" => 3,
+        "admin.pandora" => 2,
+        "fansubber.pandora" => 1,
+        "authorize.pandora" => 0,
+        _ => u8::MAX,
+    }
+}

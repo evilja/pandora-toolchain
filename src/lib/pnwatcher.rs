@@ -1,0 +1,251 @@
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const PREFIXES: &[&str] = &[".pnwatcher ", ".pnw ", "pnw "];
+const PROHIBIT_USERS: &str = "DB/config/global/environment/prohibit_users.pandora";
+const PROHIBIT_SERVERS: &str = "DB/config/global/environment/prohibit_servers.pandora";
+const LIGHTSOUT: &str = "DB/config/global/environment/pnwatcher_lightsout.pandora";
+
+static STARTED_AT: OnceLock<u64> = OnceLock::new();
+
+pub fn mark_started() {
+    let _ = STARTED_AT.set(unix_secs());
+}
+
+pub fn uptime_secs() -> u64 {
+    unix_secs().saturating_sub(*STARTED_AT.get_or_init(unix_secs))
+}
+
+fn unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+// Chat commands are recognised only with one of the three prefixes, including the trailing space
+// the operator types before the verb. Matching is case-insensitive so `.PNW kill` still lands.
+pub fn strip_prefix(content: &str) -> Option<&str> {
+    let trimmed = content.trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    for prefix in PREFIXES {
+        if lower.starts_with(prefix) {
+            return Some(trimmed[prefix.len()..].trim());
+        }
+    }
+    None
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    Job(u64),
+    Nyaa(u64),
+    Next,
+    Last,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Host {
+    Drive,
+    Byse,
+    Voe,
+    Lulu,
+}
+
+impl Host {
+    pub fn skip_name(self) -> &'static str {
+        match self {
+            Host::Drive => "drive",
+            Host::Byse => "byse",
+            Host::Voe => "voe",
+            Host::Lulu => "lulustream",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Host::Drive => "Drive",
+            Host::Byse => "Byse",
+            Host::Voe => "Voe",
+            Host::Lulu => "LuluStream",
+        }
+    }
+}
+
+pub fn parse_target(token: &str) -> Option<Target> {
+    let token = token.trim();
+    if let Some(id) = token.strip_prefix("@job/") {
+        return id.parse().ok().map(Target::Job);
+    }
+    if let Some(id) = token.strip_prefix("@nyaa/") {
+        return id.parse().ok().map(Target::Nyaa);
+    }
+    match token {
+        "/nx/eq" => Some(Target::Next),
+        "/nx/pq" => Some(Target::Last),
+        _ => None,
+    }
+}
+
+pub fn parse_host(token: &str) -> Option<Host> {
+    let name = token.trim().strip_prefix("/host/")?.to_ascii_lowercase();
+    match name.as_str() {
+        "dr" | "drive" => Some(Host::Drive),
+        "by" | "byse" => Some(Host::Byse),
+        "vo" | "voe" => Some(Host::Voe),
+        "lu" | "lulu" | "lulustream" => Some(Host::Lulu),
+        _ => None,
+    }
+}
+
+pub fn parse_user_id(token: &str) -> Option<u64> {
+    token.trim().strip_prefix("/u/")?.parse().ok()
+}
+
+pub fn parse_server_id(token: &str) -> Option<u64> {
+    token.trim().strip_prefix("/s/")?.parse().ok()
+}
+
+pub fn nyaa_download_link(id: u64) -> String {
+    format!("https://nyaa.si/download/{id}.torrent")
+}
+
+pub fn nyaa_id_from_link(link: &str) -> Option<u64> {
+    let url = reqwest::Url::parse(link.trim()).ok()?;
+    let host = url.host_str()?;
+    if host != "nyaa.si" && host != "nyaa.land" {
+        return None;
+    }
+    let segments = url
+        .path_segments()?
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>();
+    let raw = match segments.as_slice() {
+        ["download", id] | ["view", id] | ["view", id, "torrent"] => *id,
+        _ => return None,
+    };
+    raw.strip_suffix(".torrent").unwrap_or(raw).parse().ok()
+}
+
+pub fn skip_host_path(directory: &Path, host: Host) -> PathBuf {
+    directory.join(format!("SKIP_{}", host.skip_name()))
+}
+
+pub fn host_cancelled(directory: &Path, host: Host) -> bool {
+    directory.join("CANCEL").try_exists().unwrap_or(false)
+        || skip_host_path(directory, host).try_exists().unwrap_or(false)
+}
+
+pub async fn write_skip_host(directory: &Path, host: Host) -> Result<(), String> {
+    tokio::fs::create_dir_all(directory)
+        .await
+        .map_err(|e| e.to_string())?;
+    tokio::fs::write(skip_host_path(directory, host), b"skip\n")
+        .await
+        .map_err(|e| e.to_string())
+}
+
+fn read_ids(path: &str) -> Vec<u64> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.trim().parse().ok())
+        .collect()
+}
+
+fn write_ids(path: &str, ids: &[u64]) -> Result<(), String> {
+    if let Some(parent) = Path::new(path).parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let mut body = String::new();
+    for id in ids {
+        body.push_str(&format!("{id}\n"));
+    }
+    std::fs::write(path, body).map_err(|e| e.to_string())
+}
+
+fn set_id(path: &str, id: u64, present: bool) -> Result<bool, String> {
+    let mut ids = read_ids(path);
+    let had = ids.contains(&id);
+    if present && !had {
+        ids.push(id);
+        write_ids(path, &ids)?;
+        return Ok(true);
+    }
+    if !present && had {
+        ids.retain(|value| *value != id);
+        write_ids(path, &ids)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub fn user_prohibited(user_id: u64) -> bool {
+    read_ids(PROHIBIT_USERS).contains(&user_id)
+}
+
+pub fn server_prohibited(server_id: u64) -> bool {
+    read_ids(PROHIBIT_SERVERS).contains(&server_id)
+}
+
+pub fn prohibit_user(user_id: u64) -> Result<bool, String> {
+    set_id(PROHIBIT_USERS, user_id, true)
+}
+
+pub fn allow_user(user_id: u64) -> Result<bool, String> {
+    set_id(PROHIBIT_USERS, user_id, false)
+}
+
+pub fn prohibit_server(server_id: u64) -> Result<bool, String> {
+    set_id(PROHIBIT_SERVERS, server_id, true)
+}
+
+pub fn allow_server(server_id: u64) -> Result<bool, String> {
+    set_id(PROHIBIT_SERVERS, server_id, false)
+}
+
+pub fn lightsout_enabled(user_id: u64) -> bool {
+    read_ids(LIGHTSOUT).contains(&user_id)
+}
+
+pub fn toggle_lightsout(user_id: u64) -> Result<bool, String> {
+    let enabled = !lightsout_enabled(user_id);
+    set_id(LIGHTSOUT, user_id, enabled)?;
+    Ok(enabled)
+}
+
+pub fn blocked(user_id: u64, server_id: Option<u64>, witch: bool) -> bool {
+    if witch {
+        return false;
+    }
+    user_prohibited(user_id) || server_id.is_some_and(server_prohibited)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefixes_and_targets_parse() {
+        assert_eq!(strip_prefix(".pnwatcher kill @job/1"), Some("kill @job/1"));
+        assert_eq!(strip_prefix(".pnw h"), Some("h"));
+        assert_eq!(strip_prefix("pnw i /b"), Some("i /b"));
+        assert_eq!(strip_prefix("PNW lightsout"), Some("lightsout"));
+        assert_eq!(strip_prefix("hello pnw h"), None);
+        assert_eq!(parse_target("@job/42"), Some(Target::Job(42)));
+        assert_eq!(parse_target("@nyaa/99"), Some(Target::Nyaa(99)));
+        assert_eq!(parse_target("/nx/eq"), Some(Target::Next));
+        assert_eq!(parse_target("/nx/pq"), Some(Target::Last));
+        assert_eq!(parse_host("/host/dr"), Some(Host::Drive));
+        assert_eq!(parse_host("/host/by"), Some(Host::Byse));
+        assert_eq!(parse_host("/host/vo"), Some(Host::Voe));
+        assert_eq!(parse_host("/host/lu"), Some(Host::Lulu));
+        assert_eq!(parse_user_id("/u/7"), Some(7));
+        assert_eq!(parse_server_id("/s/8"), Some(8));
+        assert_eq!(
+            nyaa_id_from_link("https://nyaa.si/download/123.torrent"),
+            Some(123)
+        );
+    }
+}

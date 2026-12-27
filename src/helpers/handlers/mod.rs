@@ -59,6 +59,7 @@ mod signature;
 pub use self::signature::handle_signature;
 mod studio;
 mod catlogs;
+mod pnwatcher;
 mod refreshcache;
 mod build_ffmpeg;
 mod jobpick;
@@ -130,6 +131,7 @@ pub use self::logo::handle_touchlogo;
 pub use self::watermark::handle_touchwatermark;
 pub use self::studio::handle_studio;
 pub use self::catlogs::handle_catlogs;
+pub use self::pnwatcher::handle_pnwatcher_message;
 pub use self::refreshcache::handle_refreshcache;
 pub use self::build_ffmpeg::handle_build_ffmpeg;
 

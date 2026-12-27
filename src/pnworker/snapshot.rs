@@ -204,6 +204,8 @@ fn record_snapshot_events(hearts: &[Value], nodes: &Value, now: u64) {
 fn job_view(job: &Job, now: u64) -> Value {
     json!({
         "job_id": job.job_id.to_string(),
+        "channel_id": job.channel_id.to_string(),
+        "probe_file_index": job.probe_file_index,
         "job_type": job_type_label(job.job_type as u16 as i64),
         "stage": stage_label(stage_to_int(job.ready)),
         "worker": job.worker,
