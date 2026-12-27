@@ -105,6 +105,30 @@ pub fn pick_arrived(ids: &[i64], seen: &[i64], eligible: &[bool]) -> Option<usiz
     })
 }
 
+const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
+
+pub fn snowflake_secs(id: u64) -> i64 {
+    (((id >> 22) + DISCORD_EPOCH_MS) / 1000) as i64
+}
+
+// A Discord job id is the response message. It is newer than the `/nx/eq` command only when
+// that job was sent afterwards, even if a slow channel scan first saw the job beside older ones.
+// Other ids are not snowflakes, so they count only when they were absent at the command and
+// were requested no earlier than the command, with two seconds of clock slack.
+pub fn job_sent_after(
+    job_id: i64,
+    response_id: i64,
+    requested_at: i64,
+    command_id: u64,
+    command_secs: i64,
+    seen: &[i64],
+) -> bool {
+    if response_id != 0 && job_id == response_id {
+        return (job_id as u64) > command_id;
+    }
+    !seen.contains(&job_id) && requested_at >= command_secs.saturating_sub(2)
+}
+
 pub fn parse_target(token: &str) -> Option<Target> {
     let token = token.trim();
     if let Some(id) = token.strip_prefix("@job/") {
@@ -281,6 +305,16 @@ mod tests {
         assert_eq!(pick_arrived(&ids, &[10], &[true, true, true]), Some(1));
         assert_eq!(pick_arrived(&ids, &[10, 11, 12], &[true, true, true]), None);
         assert_eq!(pick_arrived(&ids, &[10], &[true, false, true]), Some(2));
+        let command = (1_767_000_000_000u64 - 1_420_070_400_000u64) << 22;
+        let earlier = command - 1;
+        let later = command + 1;
+        let command_secs = snowflake_secs(command);
+        assert!(job_sent_after(later as i64, later as i64, command_secs, command, command_secs, &[]));
+        assert!(!job_sent_after(earlier as i64, earlier as i64, command_secs, command, command_secs, &[]));
+        // A scan that finished after the job arrived must not hide a newer Discord job.
+        assert!(job_sent_after(later as i64, later as i64, command_secs, command, command_secs, &[later as i64]));
+        assert!(job_sent_after(99, 0, command_secs, command, command_secs, &[]));
+        assert!(!job_sent_after(99, 0, command_secs, command, command_secs, &[99]));
         assert!(job_open(0, 3));
         assert!(!job_open(0, 6));
         assert!(!job_open(1, 3));

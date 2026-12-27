@@ -47,18 +47,8 @@ pub async fn handle_pnwatcher_message(
             reply(ctx, msg, lightsout, &error).await;
             return true;
         }
-        // Record the channel before answering. A job sent while the reply is in flight has to
-        // count as the next job, and a baseline taken afterwards would treat it as already here.
-        match channel_jobs(ctx, msg).await {
-            Ok(jobs) => {
-                let seen = jobs.iter().map(|job| job.job_id).collect();
-                next_baselines().lock().unwrap().insert(msg.id.get(), seen);
-            }
-            Err(error) => {
-                reply(ctx, msg, lightsout, &error).await;
-                return true;
-            }
-        }
+        // Answer before the channel scan. The scan can take long enough for the next job to
+        // arrive, and that job is still the one `/nx/eq` has to select.
         reply(ctx, msg, lightsout, &get_message(PNW_WAITING, lang)).await;
         let ctx = ctx.clone();
         let msg = msg.clone();
@@ -505,12 +495,6 @@ async fn thread_parent(ctx: &Context, channel_id: u64) -> Option<u64> {
 const NEXT_JOB_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
 const NEXT_JOB_POLL: std::time::Duration = std::time::Duration::from_millis(500);
 
-fn next_baselines() -> &'static std::sync::Mutex<std::collections::HashMap<u64, Vec<i64>>> {
-    static BASELINES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u64, Vec<i64>>>> =
-        std::sync::OnceLock::new();
-    BASELINES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
-}
-
 struct ChannelScope {
     roots: Vec<u64>,
     scope: Vec<u64>,
@@ -526,15 +510,17 @@ async fn wait_for_next_job(
 ) -> Result<JobRow, String> {
     let mut scope = channel_scope(ctx, msg).await;
     let mut parents = std::collections::HashMap::new();
-    let recorded = next_baselines().lock().unwrap().remove(&msg.id.get());
-    let seen = match recorded {
-        Some(seen) => seen,
-        None => jobs_in_scope(ctx, &scope, &mut parents)
-            .await?
-            .iter()
-            .map(|job| job.job_id)
-            .collect(),
-    };
+    let command_id = msg.id.get();
+    let command_secs = pnwatcher::snowflake_secs(command_id);
+    // Non-Discord ids are not ordered against the command message, so remember which of
+    // those were already here. Discord jobs are ordered by their own message id instead.
+    let seen = jobs_in_scope(ctx, &scope, &mut parents)
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter(|job| job.response_id == 0 || job.job_id != job.response_id)
+        .map(|job| job.job_id)
+        .collect::<Vec<_>>();
     let deadline = tokio::time::Instant::now() + NEXT_JOB_WAIT;
     let mut polls = 0u32;
     loop {
@@ -546,9 +532,19 @@ async fn wait_for_next_job(
             let ids: Vec<i64> = jobs.iter().map(|job| job.job_id).collect();
             let eligible: Vec<bool> = jobs
                 .iter()
-                .map(|job| next_job_ready(job, ongoing_only))
+                .map(|job| {
+                    next_job_ready(job, ongoing_only)
+                        && pnwatcher::job_sent_after(
+                            job.job_id,
+                            job.response_id,
+                            job.requested_at,
+                            command_id,
+                            command_secs,
+                            &seen,
+                        )
+                })
                 .collect();
-            if let Some(index) = pnwatcher::pick_arrived(&ids, &seen, &eligible) {
+            if let Some(index) = pnwatcher::pick_arrived(&ids, &[], &eligible) {
                 return Ok(jobs[index].clone());
             }
         }
