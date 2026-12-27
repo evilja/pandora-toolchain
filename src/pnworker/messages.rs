@@ -1002,6 +1002,7 @@ pub const PNW_LIGHTS_OFF: &str = "PNW_LIGHTS_OFF";
 pub const PNW_BLOCKED: &str = "PNW_BLOCKED";
 pub const PNW_NO_JOB: &str = "PNW_NO_JOB";
 pub const PNW_NO_CHANNEL_JOB: &str = "PNW_NO_CHANNEL_JOB";
+pub const PNW_WAITING: &str = "PNW_WAITING";
 
 #[cfg(test)]
 mod tests {

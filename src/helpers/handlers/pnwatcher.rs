@@ -40,6 +40,49 @@ pub async fn handle_pnwatcher_message(
         cmd_apcache(ctx, msg, lightsout, &args, &lang).await;
         return true;
     }
+    // `/nx/eq` waits for a job that is not here yet. The Discord message handler has to return
+    // so that job can be admitted, and the reply goes out when the wait ends.
+    if waits_for_next(&command, &args) {
+        if let Some(error) = next_syntax_error(&command, &args, lang) {
+            reply(ctx, msg, lightsout, &error).await;
+            return true;
+        }
+        // Record the channel before answering. A job sent while the reply is in flight has to
+        // count as the next job, and a baseline taken afterwards would treat it as already here.
+        match channel_jobs(ctx, msg).await {
+            Ok(jobs) => {
+                let seen = jobs.iter().map(|job| job.job_id).collect();
+                next_baselines().lock().unwrap().insert(msg.id.get(), seen);
+            }
+            Err(error) => {
+                reply(ctx, msg, lightsout, &error).await;
+                return true;
+            }
+        }
+        reply(ctx, msg, lightsout, &get_message(PNW_WAITING, lang)).await;
+        let ctx = ctx.clone();
+        let msg = msg.clone();
+        let tx = tx.clone();
+        let command = command.clone();
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
+        tokio::spawn(async move {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let lang = "en";
+            if command == "collect" {
+                cmd_collect(&ctx, &msg, lightsout, &args, lang).await;
+                return;
+            }
+            let text = match command.as_str() {
+                "kill" => cmd_kill(&ctx, &msg, &tx, &args, lang).await,
+                "benchmark" => cmd_benchmark(&ctx, &msg, &args, lang).await,
+                "dld" => cmd_dld(&ctx, &msg, &args, lang).await,
+                _ => get_message(PNW_BAD_TARGET, lang),
+            };
+            let lightsout_now = pnwatcher::lightsout_enabled(msg.author.id.get());
+            reply(&ctx, &msg, lightsout_now, &text).await;
+        });
+        return true;
+    }
     if command == "collect" {
         cmd_collect(ctx, msg, lightsout, &args, &lang).await;
         return true;
@@ -63,6 +106,27 @@ pub async fn handle_pnwatcher_message(
     }
     reply(ctx, msg, lightsout_now, &text).await;
     true
+}
+
+fn waits_for_next(command: &str, args: &[&str]) -> bool {
+    matches!(command, "kill" | "benchmark" | "dld" | "collect")
+        && args
+            .first()
+            .and_then(|token| parse_target(token))
+            == Some(Target::Next)
+}
+
+fn next_syntax_error(command: &str, args: &[&str], lang: &str) -> Option<String> {
+    let Some(target) = args.first().and_then(|token| parse_target(token)) else {
+        return Some(get_message(PNW_BAD_TARGET, lang));
+    };
+    if matches!(target, Target::Nyaa(_)) {
+        return Some(get_message(PNW_BAD_TARGET, lang));
+    }
+    if command == "dld" && args.get(1).and_then(|token| parse_host(token)).is_none() {
+        return Some(get_message(PNW_HOST_BAD, lang));
+    }
+    None
 }
 
 async fn reply(ctx: &Context, msg: &Message, lightsout: bool, text: &str) {
@@ -366,26 +430,20 @@ async fn resolve_job(
     match target {
         Target::Job(id) => lookup_job(id, lang).await,
         Target::Nyaa(_) => Err(get_message(PNW_BAD_TARGET, lang)),
-        Target::Next | Target::Last => {
+        Target::Next => wait_for_next_job(ctx, msg, ongoing_only, lang).await,
+        Target::Last => {
             let jobs = channel_jobs(ctx, msg).await?;
-            let next = matches!(target, Target::Next);
+            // The last job is the newest. kill and dld keep that to a job that is still open.
             let flags: Vec<bool> = jobs
                 .iter()
-                .map(|job| {
-                    if next {
-                        pnwatcher::job_unsent(job.archived, job.stage)
-                    } else {
-                        pnwatcher::job_open(job.archived, job.stage)
-                    }
-                })
+                .map(|job| pnwatcher::job_open(job.archived, job.stage))
                 .collect();
-            if let Some(index) = pnwatcher::pick_nx_index(&flags, next, ongoing_only) {
+            if let Some(index) = pnwatcher::pick_last_index(&flags, ongoing_only) {
                 return Ok(jobs[index].clone());
             }
             if let Ok(job) = replied_job(ctx, msg, lang).await {
                 let open = pnwatcher::job_open(job.archived, job.stage);
-                let unsent = pnwatcher::job_unsent(job.archived, job.stage);
-                if (next && unsent) || (!next && (open || !ongoing_only)) {
+                if open || !ongoing_only {
                     return Ok(job);
                 }
             }
@@ -444,7 +502,105 @@ async fn thread_parent(ctx: &Context, channel_id: u64) -> Option<u64> {
     }
 }
 
+const NEXT_JOB_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
+const NEXT_JOB_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+
+fn next_baselines() -> &'static std::sync::Mutex<std::collections::HashMap<u64, Vec<i64>>> {
+    static BASELINES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u64, Vec<i64>>>> =
+        std::sync::OnceLock::new();
+    BASELINES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+struct ChannelScope {
+    roots: Vec<u64>,
+    scope: Vec<u64>,
+}
+
+// The command starts the wait. Jobs already in the channel are recorded, and the first job
+// that shows up afterwards is the one `/nx/eq` selects.
+async fn wait_for_next_job(
+    ctx: &Context,
+    msg: &Message,
+    ongoing_only: bool,
+    lang: &str,
+) -> Result<JobRow, String> {
+    let mut scope = channel_scope(ctx, msg).await;
+    let mut parents = std::collections::HashMap::new();
+    let recorded = next_baselines().lock().unwrap().remove(&msg.id.get());
+    let seen = match recorded {
+        Some(seen) => seen,
+        None => jobs_in_scope(ctx, &scope, &mut parents)
+            .await?
+            .iter()
+            .map(|job| job.job_id)
+            .collect(),
+    };
+    let deadline = tokio::time::Instant::now() + NEXT_JOB_WAIT;
+    let mut polls = 0u32;
+    loop {
+        if polls > 0 && polls % 10 == 0 {
+            scope = channel_scope(ctx, msg).await;
+        }
+        polls += 1;
+        if let Ok(jobs) = jobs_in_scope(ctx, &scope, &mut parents).await {
+            let ids: Vec<i64> = jobs.iter().map(|job| job.job_id).collect();
+            let eligible: Vec<bool> = jobs
+                .iter()
+                .map(|job| next_job_ready(job, ongoing_only))
+                .collect();
+            if let Some(index) = pnwatcher::pick_arrived(&ids, &seen, &eligible) {
+                return Ok(jobs[index].clone());
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(get_message(PNW_NO_CHANNEL_JOB, lang));
+        }
+        tokio::time::sleep(NEXT_JOB_POLL).await;
+    }
+}
+
+// A job that arrived after the wait started. Batch episodes are spawned by a job that was
+// already running, so they are not the next job somebody sent. A row with no Discord message
+// waits until the live queue says whether it is one of those episodes.
+fn next_job_ready(job: &JobRow, ongoing_only: bool) -> bool {
+    if ongoing_only && !pnwatcher::job_open(job.archived, job.stage) {
+        return false;
+    }
+    match batch_child(job.job_id as u64) {
+        Some(true) => false,
+        Some(false) => true,
+        None if job.response_id == 0 && snapshot_live() => false,
+        None => true,
+    }
+}
+
+fn snapshot_live() -> bool {
+    pandora_toolchain::pnworker::snapshot::current()
+        .and_then(|snapshot| snapshot.get("queue").map(|queue| queue.is_array()))
+        .unwrap_or(false)
+}
+
+fn batch_child(job_id: u64) -> Option<bool> {
+    let snapshot = pandora_toolchain::pnworker::snapshot::current()?;
+    let queue = snapshot.get("queue")?.as_array()?;
+    let id = job_id.to_string();
+    let item = queue.iter().find(|job| {
+        job.get("job_id").and_then(|value| value.as_str()) == Some(id.as_str())
+    })?;
+    Some(
+        item.get("batch_parent")
+            .and_then(|value| value.as_str())
+            .is_some(),
+    )
+}
+
 async fn channel_jobs(ctx: &Context, msg: &Message) -> Result<Vec<JobRow>, String> {
+    let scope = channel_scope(ctx, msg).await;
+    let mut parents = std::collections::HashMap::new();
+    jobs_in_scope(ctx, &scope, &mut parents).await
+}
+
+async fn channel_scope(ctx: &Context, msg: &Message) -> ChannelScope {
     let channel_id = msg.channel_id.get();
     let mut roots = vec![channel_id];
     if let Some(parent) = thread_parent(ctx, channel_id).await {
@@ -465,9 +621,17 @@ async fn channel_jobs(ctx: &Context, msg: &Message) -> Result<Vec<JobRow>, Strin
             }
         }
     }
+    ChannelScope { roots, scope }
+}
+
+async fn jobs_in_scope(
+    ctx: &Context,
+    scope: &ChannelScope,
+    parents: &mut std::collections::HashMap<u64, Option<u64>>,
+) -> Result<Vec<JobRow>, String> {
     let db = job_db().await?;
     let mut jobs = Vec::new();
-    for id in &scope {
+    for id in &scope.scope {
         for job in db
             .get_channel_jobs(*id, false)
             .await
@@ -477,9 +641,8 @@ async fn channel_jobs(ctx: &Context, msg: &Message) -> Result<Vec<JobRow>, Strin
         }
     }
     // A thread the active-thread list missed still belongs here when its parent is this channel.
-    let mut parents = std::collections::HashMap::new();
     for job in db.get_recent_jobs(200).await.map_err(|e| e.to_string())? {
-        if job_in_scope(ctx, job.channel_id as u64, &roots, &scope, &mut parents).await {
+        if job_in_scope(ctx, job.channel_id as u64, &scope.roots, &scope.scope, parents).await {
             push_job(&mut jobs, job);
         }
     }
@@ -495,7 +658,7 @@ async fn channel_jobs(ctx: &Context, msg: &Message) -> Result<Vec<JobRow>, Strin
                 let Some(job_channel) = item.get("channel_id").and_then(|value| value.as_str()).and_then(|value| value.parse::<u64>().ok()) else {
                     continue;
                 };
-                if !job_in_scope(ctx, job_channel, &roots, &scope, &mut parents).await {
+                if !job_in_scope(ctx, job_channel, &scope.roots, &scope.scope, parents).await {
                     continue;
                 }
                 if let Some(job) = db.get_job(job_id).await.map_err(|e| e.to_string())? {

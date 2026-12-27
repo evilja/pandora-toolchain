@@ -79,24 +79,30 @@ pub fn job_open(archived: i64, stage: i64) -> bool {
     archived == 0 && !matches!(stage, 6 | 7 | 8 | 9)
 }
 
-// A job a worker does not hold yet. Queued, probed, downloaded, and encoded rows are waiting
-// to be sent; probing, downloading, encoding, and uploading rows have already gone out.
-pub fn job_unsent(archived: i64, stage: i64) -> bool {
-    job_open(archived, stage) && matches!(stage, 0 | 2 | 4 | 21)
-}
-
-// `flags` is oldest-first. `/nx/eq` passes unsent flags and takes the earliest. `/nx/pq` is the
-// last job: the newest row, or the newest open row when the command can only touch a live job.
-pub fn pick_nx_index(flags: &[bool], next: bool, open_only: bool) -> Option<usize> {
-    if next {
-        flags.iter().position(|flag| *flag)
-    } else if open_only {
+// `flags` is oldest-first. `/nx/pq` is the last job: the newest row, or the newest marked
+// row when the command can only touch a live job.
+pub fn pick_last_index(flags: &[bool], open_only: bool) -> Option<usize> {
+    if open_only {
         flags.iter().rposition(|flag| *flag)
     } else if flags.is_empty() {
         None
     } else {
         Some(flags.len() - 1)
     }
+}
+
+// `/nx/eq` waits, then takes the earliest job that was not already in the channel. `ids` and
+// `eligible` are oldest-first and the same length. A job already present when the command
+// arrived stays in `seen` and is passed over.
+pub fn pick_arrived(ids: &[i64], seen: &[i64], eligible: &[bool]) -> Option<usize> {
+    ids.iter().enumerate().find_map(|(index, id)| {
+        let allowed = eligible.get(index).copied().unwrap_or(false);
+        if allowed && !seen.contains(id) {
+            Some(index)
+        } else {
+            None
+        }
+    })
 }
 
 pub fn parse_target(token: &str) -> Option<Target> {
@@ -263,25 +269,21 @@ mod tests {
         assert_eq!(parse_target("@nyaa/99"), Some(Target::Nyaa(99)));
         assert_eq!(parse_target("/nx/eq"), Some(Target::Next));
         assert_eq!(parse_target("/nx/pq"), Some(Target::Last));
-        // A job already encoding is open, and the queued job after it is the next one to be sent.
+        // The last job is the newest. kill and dld keep that to a job that is still open.
         let open = [false, true, true];
-        let unsent = [false, false, true];
-        assert_eq!(pick_nx_index(&unsent, true, true), Some(2));
-        assert_eq!(pick_nx_index(&open, false, true), Some(2));
-        assert_eq!(pick_nx_index(&open, false, false), Some(2));
-        assert_eq!(pick_nx_index(&[false, false], true, false), None);
-        assert_eq!(pick_nx_index(&[false, false], false, false), Some(1));
+        assert_eq!(pick_last_index(&open, true), Some(2));
+        assert_eq!(pick_last_index(&open, false), Some(2));
+        assert_eq!(pick_last_index(&[false, false], false), Some(1));
+        assert_eq!(pick_last_index(&[], true), None);
+        // Jobs already in the channel stay behind. The next job is the earliest one that arrived
+        // after the wait started.
+        let ids = [10, 11, 12];
+        assert_eq!(pick_arrived(&ids, &[10], &[true, true, true]), Some(1));
+        assert_eq!(pick_arrived(&ids, &[10, 11, 12], &[true, true, true]), None);
+        assert_eq!(pick_arrived(&ids, &[10], &[true, false, true]), Some(2));
         assert!(job_open(0, 3));
         assert!(!job_open(0, 6));
         assert!(!job_open(1, 3));
-        assert!(job_unsent(0, 0));
-        assert!(job_unsent(0, 2));
-        assert!(job_unsent(0, 4));
-        assert!(job_unsent(0, 21));
-        assert!(!job_unsent(0, 1));
-        assert!(!job_unsent(0, 3));
-        assert!(!job_unsent(0, 5));
-        assert!(!job_unsent(0, 20));
         assert_eq!(parse_host("/host/dr"), Some(Host::Drive));
         assert_eq!(parse_host("/host/by"), Some(Host::Byse));
         assert_eq!(parse_host("/host/vo"), Some(Host::Voe));

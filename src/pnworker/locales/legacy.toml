@@ -405,3 +405,7 @@ args = 1
 [PNW_NO_CHANNEL_JOB]
 text = "No matching job in this channel."
 args = 0
+
+[PNW_WAITING]
+text = "Waiting for the next job."
+args = 0

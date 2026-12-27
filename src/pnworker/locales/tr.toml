@@ -1478,3 +1478,7 @@ args = 1
 [PNW_NO_CHANNEL_JOB]
 text = "no job"
 args = 0
+
+[PNW_WAITING]
+text = "waiting"
+args = 0
