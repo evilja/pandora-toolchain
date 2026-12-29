@@ -476,24 +476,7 @@ async fn resolve_job(
         Target::Job(id) => lookup_job(id, lang).await,
         Target::Nyaa(_) => Err(get_message(PNW_BAD_TARGET, lang)),
         Target::Next => wait_for_next_job(ctx, msg, ongoing_only, lang).await,
-        Target::Last => {
-            let jobs = channel_jobs(ctx, msg).await?;
-            // The last job is the newest. kill and dld keep that to a job that is still open.
-            let flags: Vec<bool> = jobs
-                .iter()
-                .map(|job| pnwatcher::job_open(job.archived, job.stage))
-                .collect();
-            if let Some(index) = pnwatcher::pick_last_index(&flags, ongoing_only) {
-                return Ok(jobs[index].clone());
-            }
-            if let Ok(job) = replied_job(ctx, msg, lang).await {
-                let open = pnwatcher::job_open(job.archived, job.stage);
-                if open || !ongoing_only {
-                    return Ok(job);
-                }
-            }
-            Err(get_message(PNW_NO_CHANNEL_JOB, lang))
-        }
+        Target::Last => resolve_last_job(ctx, msg, ongoing_only, lang).await,
     }
 }
 
@@ -737,10 +720,78 @@ fn batch_child(job_id: u64) -> Option<bool> {
     )
 }
 
-async fn channel_jobs(ctx: &Context, msg: &Message) -> Result<Vec<JobRow>, String> {
-    let scope = channel_scope(ctx, msg).await;
-    let mut parents = std::collections::HashMap::new();
-    jobs_in_scope(ctx, &scope, &mut parents).await
+// `/nx/pq` is the last job already in this channel. The channel's own rows are read before
+// Discord is asked about threads or other channels: that lookup can outlast the upload, and
+// `dld` or `kill` cannot touch a job that has already finished.
+async fn resolve_last_job(
+    ctx: &Context,
+    msg: &Message,
+    ongoing_only: bool,
+    lang: &str,
+) -> Result<JobRow, String> {
+    let channel_id = msg.channel_id.get();
+    let mut scope = ChannelScope {
+        roots: vec![channel_id],
+        scope: vec![channel_id],
+    };
+    let db = job_db().await?;
+    let mut jobs = last_scope_jobs(&db, &scope).await?;
+    if let Some(next) = refreshed_scope(ctx, msg).await {
+        scope = next;
+        if let Ok(wider) = last_scope_jobs(&db, &scope).await {
+            jobs = wider;
+        }
+    }
+    // A thread the active list missed. The wait is bounded so it cannot hide the job already
+    // read from this channel.
+    if let Some(wider) = bounded_scope_jobs(ctx, &scope).await {
+        jobs = wider;
+    }
+    // The last job is the newest. kill and dld keep that to a job that is still open.
+    if let Some(job) = pick_last_job(&jobs, ongoing_only) {
+        return Ok(job);
+    }
+    if let Ok(job) = replied_job(ctx, msg, lang).await {
+        let open = pnwatcher::job_open(job.archived, job.stage);
+        if open || !ongoing_only {
+            return Ok(job);
+        }
+    }
+    Err(get_message(PNW_NO_CHANNEL_JOB, lang))
+}
+
+async fn last_scope_jobs(db: &JobDb, scope: &ChannelScope) -> Result<Vec<JobRow>, String> {
+    let mut jobs = channel_db_jobs(db, scope).await?;
+    merge_snapshot_jobs(db, scope, &mut jobs).await;
+    jobs.sort_by(|left, right| {
+        left.requested_at
+            .cmp(&right.requested_at)
+            .then(left.job_id.cmp(&right.job_id))
+    });
+    Ok(jobs)
+}
+
+fn pick_last_job(jobs: &[JobRow], ongoing_only: bool) -> Option<JobRow> {
+    let flags: Vec<bool> = jobs
+        .iter()
+        .map(|job| pnwatcher::job_open(job.archived, job.stage))
+        .collect();
+    let index = pnwatcher::pick_last_index(&flags, ongoing_only)?;
+    jobs.get(index).cloned()
+}
+
+// The wider scan asks Discord about recent jobs in other channels. A lookup that does not
+// answer quickly is dropped, and the caller keeps the rows already read from this channel.
+async fn bounded_scope_jobs(ctx: &Context, scope: &ChannelScope) -> Option<Vec<JobRow>> {
+    let ctx = ctx.clone();
+    let scope = scope.clone();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async move {
+        let mut parents = std::collections::HashMap::new();
+        jobs_in_scope(&ctx, &scope, &mut parents).await
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
 }
 
 async fn channel_scope(ctx: &Context, msg: &Message) -> ChannelScope {
