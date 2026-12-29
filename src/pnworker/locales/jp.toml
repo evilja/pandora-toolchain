@@ -967,7 +967,7 @@ text = "GitHubトークン"
 args = 0
 
 [CONFIG_GITHUB_URL_INVALID]
-text = "https://github.com/MyTeam のようなGitHub組織URLを入力してください。"
+text = "https://github.com/MyTeam または https://git.example.com/MyTeam のようなGitHubまたはForgejoの組織URLを入力してください。"
 args = 0
 
 [TUTORIAL_ADMIN_GITHUB_INIT_TITLE]

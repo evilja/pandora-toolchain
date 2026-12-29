@@ -441,8 +441,9 @@ omitted fields, including reserved positional slots. Form validation finishes be
 is changed, then the latest file is read and only the submitted fields are replaced; writes use
 a temporary file and rename. The form never pre-fills or displays the saved token.
 
-For `/init`, `github` must be a GitHub organization page, such as
-`https://github.com/MyTeam`, and `api_key` must be a token for an organization member allowed to
+For `/init`, `github` is the organization page: a GitHub organization such as
+`https://github.com/MyTeam`, or a Forgejo organization such as
+`https://git.example.com/MyTeam`. `api_key` must be a token for an organization member allowed to
 create repositories there. The guide walks through GitHub Settings → Developer settings →
 Personal access tokens → Fine-grained tokens, selecting the organization as resource owner and
 all its repositories so new projects are covered. Repository permissions need Administration
@@ -471,8 +472,8 @@ other channels, and duplicate submissions cannot advance the active wizard. Fail
 on the same step for retry. A busy upload cannot be skipped mid-installation.
 
 
-The wizard and `/edit` expose the organization field as `github`, with GitHub URL validation.
-The positional storage layout is unchanged. Existing saved repository URLs and the legacy
-`forgejo` option in an older registered `/edit` command remain readable; the compatibility client
-still understands both backends. Changing the guide does not migrate existing repositories or
-replace a saved URL/token. Newly registered Discord commands and examples use GitHub.
+The wizard and `/edit` expose the organization field as `github`. The value may be a GitHub
+organization page or a Forgejo organization URL; both are stored on the same `meta.pandora` line.
+The positional storage layout is unchanged. The legacy `forgejo` option in an older registered
+`/edit` command remains readable, and the compatibility client still talks to both backends.
+Changing the guide does not migrate existing repositories or replace a saved URL/token.

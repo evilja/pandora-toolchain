@@ -3464,7 +3464,7 @@ impl EventHandler for Handler {
                         .add_string_choice("日本語", "JP")
                 )
                 .add_option(
-                    CreateCommandOption::new(CommandOptionType::String, "github", "GitHub organization URL. Omit to keep, `-` to unset.")
+                    CreateCommandOption::new(CommandOptionType::String, "github", "GitHub or Forgejo organization URL. Omit to keep, `-` to unset.")
                         .required(false)
                 )
                 .add_option(

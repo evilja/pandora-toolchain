@@ -56,3 +56,5 @@ without overwriting custom translations. Input field names retain their `/edit` 
 GitHub setup guidance uses new `CONFIG_GITHUB_*`, `TUTORIAL_ADMIN_GITHUB_*`, and
 `FIELD_GITHUB_TOKEN` keys. This ensures existing installations receive the GitHub instructions
 without relying on replacing previously seeded Forgejo wording or overwriting custom entries.
+`CONFIG_GITHUB_URL_INVALID` is upgraded on startup when the runtime file still holds the
+GitHub-only sentence, so `/edit` can name both GitHub and Forgejo organization URLs.

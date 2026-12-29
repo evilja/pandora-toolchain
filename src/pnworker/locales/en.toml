@@ -967,7 +967,7 @@ text = "GitHub token"
 args = 0
 
 [CONFIG_GITHUB_URL_INVALID]
-text = "Enter a GitHub organization URL, such as https://github.com/MyTeam."
+text = "Enter a GitHub or Forgejo organization URL, such as https://github.com/MyTeam or https://git.example.com/MyTeam."
 args = 0
 
 [TUTORIAL_ADMIN_GITHUB_INIT_TITLE]

@@ -110,9 +110,9 @@ Worker-specific patterns live in [WORKER.md](WORKER.md).
 - Startup also validates `env.pandora` keys `pnmpeg`, `pnp2p`, `pncurl`, and `pnass`: if the configured value is missing/unusable, it looks for matching tool binaries next to the running `pndc` executable (then in `DB/bin`) and writes the discovered path with `upsert_env`. It only auto-downloads `ffmpeg`/`ffprobe`; the Pandora tool binaries themselves are expected to be built/distributed with `pndc`.
 - **`DB/config/<serverid>/meta.pandora`** — server-scoped config, line-indexed:
   - line 0: language code (`EN` / `TR` / `JP`)
-  - line 1: repository organization URL, exposed as `github` in Discord (e.g. `https://github.com/MyTeam`, trailing `/` stripped at write time). Older Forgejo URLs remain supported by the compatibility client. `/init` uses the last path segment as the org; `/attach` ignores it.
+  - line 1: repository organization URL, exposed as `github` in Discord (e.g. `https://github.com/MyTeam` or `https://git.example.com/MyTeam`, trailing `/` stripped at write time). `/edit` and `/configure` accept both GitHub and Forgejo organization URLs. `/init` uses the last path segment as the org; `/attach` ignores it.
   - line 2: announcement channel id (the `/configure` basics step can select the invoking channel or clear it; `/edit announcement_channel:true` selects the invoking channel)
-  - line 3: repository API token (GitHub personal access token for GitHub organizations)
+  - line 3: repository API token (GitHub personal access token for GitHub organizations, or the Forgejo token for a Forgejo host)
   - lines 4-7: reserved legacy Google Drive credential/root slots. Lumiere does not read them; blank them after broker migration while preserving line positions.
   - line 8: ASS WrapStyle normalization (`""`/missing/`dont_touch` means preserve existing WrapStyle; `0`/`1`/`2`/`3` forces that value). `/configure` and `/edit` expose this as `wrapstyle`; default is `dont_touch`.
   - line 9: local Google Drive profile preference (`true`/missing tries Worker profile `guild:<server_id>` before `global`; `false`/`0`/`disabled`/`off` uses only `global`)

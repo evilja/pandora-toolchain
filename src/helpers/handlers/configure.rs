@@ -240,15 +240,31 @@ async fn update_setup_message(ctx: &Context, token: &str, response: CreateIntera
     true
 }
 
+// Accept a GitHub organization page or a Forgejo organization URL. The Discord
+// field is still named `github`, but existing servers keep their Forgejo host
+// and have to be able to write that address back through `/edit`.
 pub(super) fn github_org_url(value: &str) -> Result<String, &'static str> {
     let url = reqwest::Url::parse(value).map_err(|_| CONFIG_GITHUB_URL_INVALID)?;
     let org = url.path().trim_start_matches('/').trim_end_matches('/');
-    if url.scheme() != "https" || url.host_str() != Some("github.com") || url.port().is_some()
+    let host = url.host_str().unwrap_or("");
+    let github = host == "github.com";
+    let scheme_ok = url.scheme() == "https" || (!github && url.scheme() == "http");
+    let org_ok = if github {
+        !org.is_empty() && org.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+    } else {
+        !org.is_empty() && org.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+    };
+    if !scheme_ok || host.is_empty() || (github && url.port().is_some())
         || !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
-        || org.is_empty() || !org.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
+        || org.contains('/') || !org_ok {
         return Err(CONFIG_GITHUB_URL_INVALID);
     }
-    Ok(format!("https://github.com/{org}"))
+    if github {
+        Ok(format!("https://github.com/{org}"))
+    } else {
+        let port = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+        Ok(format!("{}://{}{}/{}", url.scheme(), host, port, org))
+    }
 }
 
 fn validated(field: &str, value: &str, channel: u64) -> Result<String, &'static str> {
@@ -462,10 +478,14 @@ mod tests {
     fn setup_rejects_invalid_values_without_echoing_tokens() {
         for value in ["https://github.com", "https://github.com/team/repo",
                       "https://secret@github.com/team", "http://github.com/team",
-                      "https://github.com.evil.example/team", "https://github.com/team?token=secret"] {
+                      "https://github.com/team?token=secret",
+                      "https://git.akirasubs.com/AkiraSubs/repo",
+                      "https://secret@git.akirasubs.com/AkiraSubs"] {
             assert_eq!(validated("github", value, 7), Err(CONFIG_GITHUB_URL_INVALID));
         }
         assert_eq!(validated("github", "https://github.com/team/", 7).unwrap(), "https://github.com/team");
+        assert_eq!(validated("github", "https://git.akirasubs.com/AkiraSubs/", 7).unwrap(), "https://git.akirasubs.com/AkiraSubs");
+        assert_eq!(validated("github", "https://git.einzu.fun/AkiraSubs", 7).unwrap(), "https://git.einzu.fun/AkiraSubs");
         assert_eq!(validated("api_key", "secret\ninjected-line", 7), Err(CONFIG_INVALID));
         assert_eq!(validated("language", "tr", 7).unwrap(), "TR");
         assert_eq!(validated("hls", "perhaps", 7), Err(CONFIG_INVALID));

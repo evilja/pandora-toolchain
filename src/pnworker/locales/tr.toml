@@ -967,7 +967,7 @@ text = "GitHub tokenı"
 args = 0
 
 [CONFIG_GITHUB_URL_INVALID]
-text = "https://github.com/MyTeam gibi bir GitHub organizasyon adresi girin."
+text = "https://github.com/MyTeam veya https://git.example.com/MyTeam gibi bir GitHub ya da Forgejo organizasyon adresi girin."
 args = 0
 
 [TUTORIAL_ADMIN_GITHUB_INIT_TITLE]

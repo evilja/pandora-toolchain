@@ -351,7 +351,7 @@ pub fn init_language_files() {
                     entries.insert(id, default);
                     changed = true;
                 }
-                Some(existing) if (legacy.get(&id) == Some(existing) || stale_entry(existing, &default)) && existing != &default => {
+                Some(existing) if (legacy.get(&id) == Some(existing) || stale_entry(existing, &default) || superseded_github_url_invalid(lang, &id, existing)) && existing != &default => {
                     entries.insert(id, default);
                     changed = true;
                 }
@@ -427,6 +427,21 @@ fn builtin_cache() -> &'static HashMap<String, BTreeMap<String, MessageEntry>> {
 
 fn parse_entries(content: &str) -> Option<BTreeMap<String, MessageEntry>> {
     toml::from_str(content).ok()
+}
+
+// The GitHub-only wording was seeded into runtime locale files. A server still on
+// Forgejo needs the dual-host error, and that text is not in the legacy table.
+fn superseded_github_url_invalid(lang: &str, id: &str, existing: &MessageEntry) -> bool {
+    if id != CONFIG_GITHUB_URL_INVALID || existing.args != 0 {
+        return false;
+    }
+    let previous = match lang {
+        "en" => "Enter a GitHub organization URL, such as https://github.com/MyTeam.",
+        "tr" => "https://github.com/MyTeam gibi bir GitHub organizasyon adresi girin.",
+        "jp" => "https://github.com/MyTeam のようなGitHub組織URLを入力してください。",
+        _ => return false,
+    };
+    existing.text == previous
 }
 
 fn normalized_lang(lang: &str) -> String {
