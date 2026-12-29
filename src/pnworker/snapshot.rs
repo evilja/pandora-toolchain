@@ -76,8 +76,7 @@ pub fn current() -> Option<Value> {
 }
 
 // Live queue jobs whose Discord channel is one of `channel_ids`, oldest first. PNwatcher `/nx`
-// reads this as well as the jobs table: a thread command still has to see the parent channel's
-// encode, and a row whose stored channel drifted must not hide a job the worker is still running.
+// reads this as well as the jobs table, and only for the channel the command was typed in.
 pub fn job_ids_in_channels(channel_ids: &[u64], ongoing_only: bool) -> Vec<u64> {
     current()
         .as_ref()
@@ -283,7 +282,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn channel_jobs_keep_the_parent_and_drop_finished_rows() {
+    fn channel_jobs_keep_the_named_channel_and_drop_finished_rows() {
         let snapshot = json!({
             "queue": [
                 {"job_id": "30", "channel_id": "9", "stage": "Uploading", "secs_since_request": 10},

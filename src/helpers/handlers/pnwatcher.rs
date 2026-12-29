@@ -475,7 +475,7 @@ async fn resolve_job(
     match target {
         Target::Job(id) => lookup_job(id, lang).await,
         Target::Nyaa(_) => Err(get_message(PNW_BAD_TARGET, lang)),
-        Target::Next => wait_for_next_job(ctx, msg, ongoing_only, lang).await,
+        Target::Next => wait_for_next_job(msg, ongoing_only, lang).await,
         Target::Last => resolve_last_job(ctx, msg, ongoing_only, lang).await,
     }
 }
@@ -520,33 +520,12 @@ async fn job_db() -> Result<JobDb, String> {
     Ok(db)
 }
 
-async fn thread_parent(ctx: &Context, channel_id: u64) -> Option<u64> {
-    let channel = ctx.http.get_channel(channel_id.into()).await.ok()?;
-    match channel {
-        serenity::all::Channel::Guild(channel) if channel.thread_metadata.is_some() => {
-            channel.parent_id.map(|id| id.get())
-        }
-        _ => None,
-    }
-}
-
 const NEXT_JOB_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
 const NEXT_JOB_POLL: std::time::Duration = std::time::Duration::from_millis(500);
 
-#[derive(Clone)]
-struct ChannelScope {
-    roots: Vec<u64>,
-    scope: Vec<u64>,
-}
-
-// The command starts the wait. Jobs already in the channel are recorded, and the first job
-// that shows up afterwards is the one `/nx/eq` selects.
-//
-// This channel's own rows are read on every poll. Asking Discord about recent jobs in other
-// channels can take longer than a short encode, and `dld` or `kill` can no longer touch a job
-// that has already finished.
+// `/nx` is this channel. Jobs already here are recorded, and the first job that shows up
+// afterwards is the one `/nx/eq` selects.
 async fn wait_for_next_job(
-    ctx: &Context,
     msg: &Message,
     ongoing_only: bool,
     lang: &str,
@@ -554,88 +533,32 @@ async fn wait_for_next_job(
     let command_id = msg.id.get();
     let command_secs = pnwatcher::snowflake_secs(command_id);
     let channel_id = msg.channel_id.get();
-    let mut scope = ChannelScope {
-        roots: vec![channel_id],
-        scope: vec![channel_id],
-    };
     let mut db = job_db().await.ok();
     // Non-Discord ids are not ordered against the command message, so remember which of
     // those were already here. Discord jobs are ordered by their own message id instead.
     let mut seen = Vec::new();
     if let Some(db) = db.as_ref() {
-        if let Ok(jobs) = channel_db_jobs(db, &scope).await {
+        if let Ok(jobs) = this_channel_jobs(db, channel_id).await {
             remember_prior_jobs(&mut seen, &jobs, command_id, command_secs);
         }
     }
     let deadline = tokio::time::Instant::now() + NEXT_JOB_WAIT;
-    let mut polls = 0u32;
-    let mut scope_ready = false;
-    let mut wide_scan: Option<tokio::task::JoinHandle<Vec<JobRow>>> = None;
     loop {
-        polls += 1;
         if db.is_none() {
             db = job_db().await.ok();
         }
         if let Some(db) = db.as_ref() {
-            let mut jobs = channel_db_jobs(db, &scope).await.unwrap_or_default();
-            merge_snapshot_jobs(db, &scope, &mut jobs).await;
-            if let Some(job) = arrived_job(&jobs, ongoing_only, command_id, command_secs, &seen) {
-                if let Some(scan) = wide_scan.take() {
-                    scan.abort();
-                }
-                return Ok(job);
-            }
-        }
-        // A finished wide scan can still name a thread job the active-thread list missed.
-        // The scan runs beside this loop so it cannot delay the channel read above.
-        if wide_scan.as_ref().is_some_and(|scan| scan.is_finished()) {
-            if let Some(scan) = wide_scan.take() {
-                if let Ok(jobs) = scan.await {
-                    if let Some(job) = arrived_job(&jobs, ongoing_only, command_id, command_secs, &seen) {
-                        return Ok(job);
-                    }
+            if let Ok(jobs) = this_channel_jobs(db, channel_id).await {
+                if let Some(job) = arrived_job(&jobs, ongoing_only, command_id, command_secs, &seen) {
+                    return Ok(job);
                 }
             }
-        }
-        // Thread and parent channels are added after the first look at this channel, and a
-        // slow Discord reply is abandoned so it cannot hide a job already queued here.
-        if !scope_ready || polls % 10 == 0 {
-            if let Some(next) = refreshed_scope(ctx, msg).await {
-                if let Some(db) = db.as_ref() {
-                    if let Ok(jobs) = channel_db_jobs(db, &next).await {
-                        remember_prior_jobs(&mut seen, &jobs, command_id, command_secs);
-                    }
-                }
-                scope = next;
-                scope_ready = true;
-                if wide_scan.is_none() {
-                    let ctx = ctx.clone();
-                    let scope = scope.clone();
-                    wide_scan = Some(tokio::spawn(async move {
-                        let mut parents = std::collections::HashMap::new();
-                        jobs_in_scope(&ctx, &scope, &mut parents).await.unwrap_or_default()
-                    }));
-                }
-                continue;
-            }
-            scope_ready = true;
         }
         if tokio::time::Instant::now() >= deadline {
-            if let Some(scan) = wide_scan.take() {
-                scan.abort();
-            }
             return Err(get_message(PNW_NO_CHANNEL_JOB, lang));
         }
         tokio::time::sleep(NEXT_JOB_POLL).await;
     }
-}
-
-// A Discord lookup that does not answer quickly is left for a later poll. The wait keeps
-// reading the channels it already knows.
-async fn refreshed_scope(ctx: &Context, msg: &Message) -> Option<ChannelScope> {
-    tokio::time::timeout(std::time::Duration::from_secs(2), channel_scope(ctx, msg))
-        .await
-        .ok()
 }
 
 fn remember_prior_jobs(seen: &mut Vec<i64>, jobs: &[JobRow], command_id: u64, command_secs: i64) {
@@ -720,34 +643,15 @@ fn batch_child(job_id: u64) -> Option<bool> {
     )
 }
 
-// `/nx/pq` is the last job already in this channel. The channel's own rows are read before
-// Discord is asked about threads or other channels: that lookup can outlast the upload, and
-// `dld` or `kill` cannot touch a job that has already finished.
+// `/nx/pq` is the last job in this channel. kill and dld keep that to a job that is still open.
 async fn resolve_last_job(
     ctx: &Context,
     msg: &Message,
     ongoing_only: bool,
     lang: &str,
 ) -> Result<JobRow, String> {
-    let channel_id = msg.channel_id.get();
-    let mut scope = ChannelScope {
-        roots: vec![channel_id],
-        scope: vec![channel_id],
-    };
     let db = job_db().await?;
-    let mut jobs = last_scope_jobs(&db, &scope).await?;
-    if let Some(next) = refreshed_scope(ctx, msg).await {
-        scope = next;
-        if let Ok(wider) = last_scope_jobs(&db, &scope).await {
-            jobs = wider;
-        }
-    }
-    // A thread the active list missed. The wait is bounded so it cannot hide the job already
-    // read from this channel.
-    if let Some(wider) = bounded_scope_jobs(ctx, &scope).await {
-        jobs = wider;
-    }
-    // The last job is the newest. kill and dld keep that to a job that is still open.
+    let jobs = this_channel_jobs(&db, msg.channel_id.get()).await?;
     if let Some(job) = pick_last_job(&jobs, ongoing_only) {
         return Ok(job);
     }
@@ -760,9 +664,12 @@ async fn resolve_last_job(
     Err(get_message(PNW_NO_CHANNEL_JOB, lang))
 }
 
-async fn last_scope_jobs(db: &JobDb, scope: &ChannelScope) -> Result<Vec<JobRow>, String> {
-    let mut jobs = channel_db_jobs(db, scope).await?;
-    merge_snapshot_jobs(db, scope, &mut jobs).await;
+async fn this_channel_jobs(db: &JobDb, channel_id: u64) -> Result<Vec<JobRow>, String> {
+    let mut jobs = db
+        .get_channel_jobs(channel_id, false)
+        .await
+        .map_err(|e| e.to_string())?;
+    merge_snapshot_jobs(db, channel_id, &mut jobs).await;
     jobs.sort_by(|left, right| {
         left.requested_at
             .cmp(&right.requested_at)
@@ -780,68 +687,8 @@ fn pick_last_job(jobs: &[JobRow], ongoing_only: bool) -> Option<JobRow> {
     jobs.get(index).cloned()
 }
 
-// The wider scan asks Discord about recent jobs in other channels. A lookup that does not
-// answer quickly is dropped, and the caller keeps the rows already read from this channel.
-async fn bounded_scope_jobs(ctx: &Context, scope: &ChannelScope) -> Option<Vec<JobRow>> {
-    let ctx = ctx.clone();
-    let scope = scope.clone();
-    tokio::time::timeout(std::time::Duration::from_secs(2), async move {
-        let mut parents = std::collections::HashMap::new();
-        jobs_in_scope(&ctx, &scope, &mut parents).await
-    })
-    .await
-    .ok()
-    .and_then(Result::ok)
-}
-
-async fn channel_scope(ctx: &Context, msg: &Message) -> ChannelScope {
-    let channel_id = msg.channel_id.get();
-    let mut roots = vec![channel_id];
-    if let Some(parent) = thread_parent(ctx, channel_id).await {
-        if !roots.contains(&parent) {
-            roots.push(parent);
-        }
-    }
-    let mut scope = roots.clone();
-    if let Some(guild_id) = msg.guild_id {
-        if let Ok(active) = ctx.http.get_guild_active_threads(guild_id).await {
-            for thread in active.threads {
-                let Some(parent) = thread.parent_id.map(|id| id.get()) else {
-                    continue;
-                };
-                if roots.contains(&parent) && !scope.contains(&thread.id.get()) {
-                    scope.push(thread.id.get());
-                }
-            }
-        }
-    }
-    ChannelScope { roots, scope }
-}
-
-// Rows stored for the channels already in scope. This does not ask Discord, so `/nx/eq` can
-// notice a job in the command channel while a wider lookup is still outstanding.
-async fn channel_db_jobs(db: &JobDb, scope: &ChannelScope) -> Result<Vec<JobRow>, String> {
-    let mut jobs = Vec::new();
-    for id in &scope.scope {
-        for job in db
-            .get_channel_jobs(*id, false)
-            .await
-            .map_err(|e| e.to_string())?
-        {
-            push_job(&mut jobs, job);
-        }
-    }
-    jobs.sort_by(|left, right| {
-        left.requested_at
-            .cmp(&right.requested_at)
-            .then(left.job_id.cmp(&right.job_id))
-    });
-    Ok(jobs)
-}
-
-// A live queue row counts once the jobs table has it. Channels outside the known scope wait
-// for the slower lookup; this path stays on the channels already named.
-async fn merge_snapshot_jobs(db: &JobDb, scope: &ChannelScope, jobs: &mut Vec<JobRow>) {
+// A live queue row counts once the jobs table has it, and only when that row is in this channel.
+async fn merge_snapshot_jobs(db: &JobDb, channel_id: u64, jobs: &mut Vec<JobRow>) {
     let Some(snapshot) = pandora_toolchain::pnworker::snapshot::current() else {
         return;
     };
@@ -866,7 +713,7 @@ async fn merge_snapshot_jobs(db: &JobDb, scope: &ChannelScope, jobs: &mut Vec<Jo
         else {
             continue;
         };
-        if !scope.scope.contains(&job_channel) && !scope.roots.contains(&job_channel) {
+        if job_channel != channel_id {
             continue;
         }
         if let Ok(Some(job)) = db.get_job(job_id).await {
@@ -875,68 +722,10 @@ async fn merge_snapshot_jobs(db: &JobDb, scope: &ChannelScope, jobs: &mut Vec<Jo
     }
 }
 
-async fn jobs_in_scope(
-    ctx: &Context,
-    scope: &ChannelScope,
-    parents: &mut std::collections::HashMap<u64, Option<u64>>,
-) -> Result<Vec<JobRow>, String> {
-    let db = job_db().await?;
-    let mut jobs = channel_db_jobs(&db, scope).await?;
-    // A thread the active-thread list missed still belongs here when its parent is this channel.
-    for job in db.get_recent_jobs(200).await.map_err(|e| e.to_string())? {
-        if job_in_scope(ctx, job.channel_id as u64, &scope.roots, &scope.scope, parents).await {
-            push_job(&mut jobs, job);
-        }
-    }
-    if let Some(snapshot) = pandora_toolchain::pnworker::snapshot::current() {
-        if let Some(queue) = snapshot.get("queue").and_then(|value| value.as_array()) {
-            for item in queue {
-                let Some(job_id) = item.get("job_id").and_then(|value| value.as_str()).and_then(|value| value.parse::<u64>().ok()) else {
-                    continue;
-                };
-                if jobs.iter().any(|seen| seen.job_id as u64 == job_id) {
-                    continue;
-                }
-                let Some(job_channel) = item.get("channel_id").and_then(|value| value.as_str()).and_then(|value| value.parse::<u64>().ok()) else {
-                    continue;
-                };
-                if !job_in_scope(ctx, job_channel, &scope.roots, &scope.scope, parents).await {
-                    continue;
-                }
-                if let Some(job) = db.get_job(job_id).await.map_err(|e| e.to_string())? {
-                    push_job(&mut jobs, job);
-                }
-            }
-        }
-    }
-    jobs.sort_by(|left, right| left.requested_at.cmp(&right.requested_at).then(left.job_id.cmp(&right.job_id)));
-    Ok(jobs)
-}
-
 fn push_job(jobs: &mut Vec<JobRow>, job: JobRow) {
     if !jobs.iter().any(|seen| seen.job_id == job.job_id) {
         jobs.push(job);
     }
-}
-
-async fn job_in_scope(
-    ctx: &Context,
-    channel_id: u64,
-    roots: &[u64],
-    scope: &[u64],
-    parents: &mut std::collections::HashMap<u64, Option<u64>>,
-) -> bool {
-    if scope.contains(&channel_id) || roots.contains(&channel_id) {
-        return true;
-    }
-    let parent = if let Some(parent) = parents.get(&channel_id) {
-        *parent
-    } else {
-        let parent = thread_parent(ctx, channel_id).await;
-        parents.insert(channel_id, parent);
-        parent
-    };
-    parent.is_some_and(|parent| roots.contains(&parent))
 }
 
 async fn lookup_job(id: u64, lang: &str) -> Result<JobRow, String> {
