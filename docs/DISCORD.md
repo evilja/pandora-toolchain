@@ -355,7 +355,7 @@ Flow:
    - If the user supplied a non-empty `commit`, the prefix `[TL]` / `[TLC]` / `[TS]` is prepended (`"[TLC] review pass"`).
 6. Upload via `fg.upsert_file(&owner_repo, &repo_path, &b64, &commit_msg)`. The upsert transparently handles "file already exists" by reading the existing sha and PUTting.
 7. Edit the response with a localized success embed (`EditMessage::new().content("").embed(...)`):
-   - **Repository** (inline, linked) — `owner_repo`.
+   - **Repository** (inline, linked) — `owner_repo`, linked to the same owner/repo on the server's current organization host. A channel attached before the host moved still has the old URL in `meta.toml`; the embed does not reuse that host.
    - **Provider** (inline) — currently always `ミシャピー`; internal job IDs are never rendered on Discord.
    - **File** (block) — `repo_path`.
    - **Commit message** (block) — `commit_msg`.

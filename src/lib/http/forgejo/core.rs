@@ -33,28 +33,7 @@ impl Forgejo {
             .build()
             .map_err(|e| e.to_string())?;
 
-        let trimmed = forgejo_line.trim_end_matches('/');
-        let scheme_end = trimmed.find("://").ok_or_else(|| {
-            format!("forgejo line `{}` must start with `http://` or `https://`", trimmed)
-        })?;
-        let after_scheme = &trimmed[scheme_end + 3..];
-        let slash_in_rest = after_scheme.find('/').ok_or_else(|| {
-            format!(
-                "forgejo line `{}` must include the org as a path segment, e.g. `https://git.example.com/MyOrg`",
-                trimmed
-            )
-        })?;
-        let host = trimmed[..scheme_end + 3 + slash_in_rest].to_string();
-        let org = after_scheme[slash_in_rest + 1..].to_string();
-        if org.is_empty() {
-            return Err(format!("forgejo line `{}` has empty org", trimmed));
-        }
-        if org.contains('/') {
-            return Err(format!(
-                "forgejo line `{}` org must be a single path segment, got `{}`",
-                trimmed, org
-            ));
-        }
+        let (host, org) = parse_organization_url(&forgejo_line)?;
         let provider = if host == "https://github.com" || host == "http://github.com" {
             GitProvider::GitHub
         } else {
@@ -313,6 +292,43 @@ impl Forgejo {
     }
 }
 
+// Split a stored organization URL into the host API calls go to and the org path
+// segment. Trailing slashes are ignored so `/configure` and a hand-edited meta
+// line resolve the same way.
+fn parse_organization_url(forgejo_line: &str) -> Result<(String, String), String> {
+    let trimmed = forgejo_line.trim_end_matches('/');
+    let scheme_end = trimmed.find("://").ok_or_else(|| {
+        format!("forgejo line `{}` must start with `http://` or `https://`", trimmed)
+    })?;
+    let after_scheme = &trimmed[scheme_end + 3..];
+    let slash_in_rest = after_scheme.find('/').ok_or_else(|| {
+        format!(
+            "forgejo line `{}` must include the org as a path segment, e.g. `https://git.example.com/MyOrg`",
+            trimmed
+        )
+    })?;
+    let host = trimmed[..scheme_end + 3 + slash_in_rest].to_string();
+    let org = after_scheme[slash_in_rest + 1..].to_string();
+    if org.is_empty() {
+        return Err(format!("forgejo line `{}` has empty org", trimmed));
+    }
+    if org.contains('/') {
+        return Err(format!(
+            "forgejo line `{}` org must be a single path segment, got `{}`",
+            trimmed, org
+        ));
+    }
+    Ok((host, org))
+}
+
+// Channel meta keeps the repo URL from attach time. After the server organization
+// moves to another host, API calls already follow the current host, so public
+// links have to be rebuilt from that host while keeping the stored owner/repo.
+pub fn repo_web_url(org_url: &str, owner: &str, repo: &str) -> Result<String, String> {
+    let (host, _) = parse_organization_url(org_url)?;
+    Ok(format!("{}/{}/{}", host, owner, repo))
+}
+
 // What of an error response is worth carrying in the error. A JSON answer is short and says what
 // went wrong; a proxy or a block page in front of the host answers with a whole HTML document, and
 // that went verbatim into a Discord message until it passed the 2000-character limit and the edit
@@ -402,5 +418,21 @@ mod excerpt_tests {
         let cut = body_excerpt(&long);
         assert!(cut.chars().count() < 340, "{cut}");
         assert!(cut.ends_with("(2000 bytes)"));
+    }
+
+    #[test]
+    fn repo_web_url_follows_the_current_organization_host() {
+        assert_eq!(
+            repo_web_url("https://git.akirasubs.com/AkiraSubs", "AkiraSubs", "show").unwrap(),
+            "https://git.akirasubs.com/AkiraSubs/show"
+        );
+        assert_eq!(
+            repo_web_url("https://git.akirasubs.com/AkiraSubs/", "AkiraSubs", "show").unwrap(),
+            "https://git.akirasubs.com/AkiraSubs/show"
+        );
+        assert_eq!(
+            repo_web_url("https://github.com/MyTeam", "MyTeam", "show").unwrap(),
+            "https://github.com/MyTeam/show"
+        );
     }
 }

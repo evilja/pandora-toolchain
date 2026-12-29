@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::lib::env::core::get_pandora_env;
 use crate::lib::env::standard::PNASS;
-use crate::lib::http::forgejo::core::{base64_encode, base64_encode_bytes, Forgejo};
+use crate::lib::http::forgejo::core::{base64_encode, base64_encode_bytes, repo_web_url, Forgejo};
 use crate::lib::http::mal::core::{fetch_anime, AnimeKind, AnimeMeta};
 use crate::lib::protocol::core::Protocol;
 use crate::pnworker::tools::{PNASS_MERGE, PNASS_MERGE_TL_ONLY, PNASS_SPLIT_SIGNS};
@@ -66,6 +66,7 @@ pub async fn list_attachments(server_id: u64) -> Vec<Attachment> {
         Err(_) => return Vec::new(),
     };
     let mut out: Vec<Attachment> = Vec::new();
+    let org_url = read_server_meta(server_id).await.ok().map(|(_, forgejo, _)| forgejo).unwrap_or_default();
     while let Ok(Some(entry)) = rd.next_entry().await {
         let channel_id = match entry.file_name().to_str().and_then(|s| s.parse::<u64>().ok()) {
             Some(id) => id,
@@ -75,9 +76,10 @@ pub async fn list_attachments(server_id: u64) -> Vec<Attachment> {
         if meta.mal_id.is_none() || meta.kind.is_none() {
             continue;
         }
-        let repo_url = meta.repo_url.unwrap_or_default();
+        let stored_repo_url = meta.repo_url.unwrap_or_default();
+        let repo_url = live_repo_url(&org_url, &stored_repo_url);
         let last_sync_at = repo_sync_at(server_id, channel_id).await;
-        let health = if parse_repo_url(&repo_url).is_err() {
+        let health = if parse_repo_url(&stored_repo_url).is_err() {
             "unreachable"
         } else if last_sync_at.map(|at| unix_secs().saturating_sub(at) > 7 * 24 * 60 * 60).unwrap_or(true) {
             "stale"
@@ -178,8 +180,9 @@ async fn attach_or_init(
         let url = fg.create_repo(&repo_slug).await.map_err(|e| format!("create_repo failed: {}", e))?;
         (or, url)
     } else {
-        let repo_url = repo_arg.unwrap();
-        let (owner, repo) = parse_repo_url(&repo_url).map_err(|e| format!("Bad repo URL: {}", e))?;
+        let stored_repo_url = repo_arg.unwrap();
+        let (owner, repo) = parse_repo_url(&stored_repo_url).map_err(|e| format!("Bad repo URL: {}", e))?;
+        let repo_url = format!("{}/{}/{}", fg.host, owner, repo);
         (format!("{}/{}", owner, repo), repo_url)
     };
 
@@ -301,9 +304,11 @@ pub async fn detach_channel(server_id: u64, channel_id: u64) -> Result<DetachOut
     if meta.mal_id.is_none() && meta.repo_url.as_deref().map_or(true, str::is_empty) {
         return Err("this channel is not attached to an anime.".to_string());
     }
+    let stored_repo_url = meta.repo_url.unwrap_or_default();
+    let org_url = read_server_meta(server_id).await.ok().map(|(_, forgejo, _)| forgejo).unwrap_or_default();
     let out = DetachOutcome {
         name: meta.name.unwrap_or_default(),
-        repo_url: meta.repo_url.unwrap_or_default(),
+        repo_url: live_repo_url(&org_url, &stored_repo_url),
     };
     let path = meta_path(server_id, channel_id);
     tokio::fs::remove_file(&path).await.map_err(|e| format!("failed to remove channel meta: {}", e))?;
@@ -727,6 +732,18 @@ fn parse_repo_url(url: &str) -> Result<(String, String), String> {
     let owner = caps.get(1).unwrap().as_str().to_string();
     let repo = caps.get(2).unwrap().as_str().to_string();
     Ok((owner, repo))
+}
+
+// Rebuild a stored channel repo URL onto the current organization host. A failed
+// parse or a missing organization line leaves the stored value alone so a broken
+// attachment still reports what was written.
+fn live_repo_url(org_url: &str, stored: &str) -> String {
+    match parse_repo_url(stored) {
+        Ok((owner, repo)) if !org_url.is_empty() => {
+            repo_web_url(org_url, &owner, &repo).unwrap_or_else(|_| stored.to_string())
+        }
+        _ => stored.to_string(),
+    }
 }
 
 fn kind_label(k: &AnimeKind) -> &'static str {

@@ -8,6 +8,7 @@ use pandora_toolchain::pnworker::messages::{
 };
 
 use super::{parse_repo_url, read_channel_meta, read_server_meta, ChannelMeta};
+use pandora_toolchain::lib::http::forgejo::repo_web_url;
 
 use std::time::Duration;
 
@@ -426,21 +427,36 @@ pub(super) async fn attached_repo(
             return None;
         }
     }
-    let repo_url = match meta.repo_url.clone().filter(|s| !s.is_empty()) {
+    let stored_repo_url = match meta.repo_url.clone().filter(|s| !s.is_empty()) {
         Some(u) => u,
         None => {
             command_error(ctx, command, "Error: this channel has no repo URL configured.").await;
             return None;
         }
     };
-    let (owner, repo) = match parse_repo_url(&repo_url) {
+    let (owner, repo) = match parse_repo_url(&stored_repo_url) {
         Ok(t) => t,
         Err(e) => {
             command_error(ctx, command, format!("Error: bad repo URL in meta: {}", e)).await;
             return None;
         }
     };
+    let repo_url = live_repo_url(server_id, &owner, &repo, stored_repo_url).await;
+    let mut meta = meta;
+    meta.repo_url = Some(repo_url.clone());
     Some((meta, format!("{}/{}", owner, repo), repo_url))
+}
+
+// Rebuild a channel's stored repo URL onto the server's current organization host.
+// Attachments written before a host move still name the old address on disk; API
+// calls already use the current host, so displayed links have to as well.
+pub(super) async fn live_repo_url(server_id: u64, owner: &str, repo: &str, stored: String) -> String {
+    match read_server_meta(server_id).await {
+        Ok((_, forgejo_base, _)) if !forgejo_base.is_empty() => {
+            repo_web_url(&forgejo_base, owner, repo).unwrap_or(stored)
+        }
+        _ => stored,
+    }
 }
 
 pub(super) async fn forgejo_config(

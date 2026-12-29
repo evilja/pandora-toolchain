@@ -850,14 +850,15 @@ async fn run_attach_or_init(
         };
         (or, url)
     } else {
-        let repo_url = repo_arg.unwrap();
-        let (owner, repo) = match parse_repo_url(&repo_url) {
+        let stored_repo_url = repo_arg.unwrap();
+        let (owner, repo) = match parse_repo_url(&stored_repo_url) {
             Ok(t) => t,
             Err(e) => {
                 let _ = response_msg.edit(ctx, EditMessage::new().content(format!("Bad repo URL: {}", e))).await;
                 return;
             }
         };
+        let repo_url = format!("{}/{}/{}", fg.host, owner, repo);
         (format!("{}/{}", owner, repo), repo_url)
     };
 

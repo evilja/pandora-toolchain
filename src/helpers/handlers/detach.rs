@@ -13,7 +13,11 @@ pub async fn handle_detach(ctx: &Context, command: &serenity::all::CommandIntera
         return;
     }
     let anime_name = meta.name.clone().unwrap_or_default();
-    let repo_url = meta.repo_url.clone().unwrap_or_default();
+    let stored_repo_url = meta.repo_url.clone().unwrap_or_default();
+    let repo_url = match parse_repo_url(&stored_repo_url) {
+        Ok((owner, repo)) => live_repo_url(server_id, &owner, &repo, stored_repo_url).await,
+        Err(_) => stored_repo_url,
+    };
 
     let mut response_msg = match working_response(ctx, command, "Working…").await {
         Some(m) => m,
